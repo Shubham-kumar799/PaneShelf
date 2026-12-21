@@ -15,17 +15,17 @@ struct SpaceMetadata: Sendable {
 enum SkyLightBridge {
     private typealias GetProcessForPIDFn = @convention(c) (
         pid_t,
-        UnsafeMutablePointer<CGSProcessSerialNumber>
+        UnsafeMutableRawPointer
     ) -> OSStatus
 
     private typealias SetFrontProcessWithOptionsFn = @convention(c) (
-        UnsafeMutablePointer<CGSProcessSerialNumber>,
+        UnsafeMutableRawPointer,
         UInt32,
         UInt32
     ) -> CGError
 
     private typealias PostEventRecordToFn = @convention(c) (
-        UnsafeMutablePointer<CGSProcessSerialNumber>,
+        UnsafeMutableRawPointer,
         UnsafeMutablePointer<UInt8>
     ) -> CGError
 
@@ -152,12 +152,17 @@ enum SkyLightBridge {
         }
 
         var psn = CGSProcessSerialNumber()
-        guard getProcessForPID(pid, &psn) == OSStatus(noErr) else {
+        let psnStatus = withUnsafeMutablePointer(to: &psn) { ptr in
+            getProcessForPID(pid, UnsafeMutableRawPointer(ptr))
+        }
+        guard psnStatus == OSStatus(noErr) else {
             return false
         }
 
         let userGenerated: UInt32 = 0x200
-        let frontResult = setFrontProcessWithOptions(&psn, windowID, userGenerated)
+        let frontResult = withUnsafeMutablePointer(to: &psn) { ptr in
+            setFrontProcessWithOptions(UnsafeMutableRawPointer(ptr), windowID, userGenerated)
+        }
 
         var down = [UInt8](repeating: 0, count: 0x100)
         down[0x04] = 0xf8
@@ -183,13 +188,16 @@ enum SkyLightBridge {
         var up = down
         up[0x08] = 0x02
 
-        down.withUnsafeMutableBufferPointer { buf in
-            guard let base = buf.baseAddress else { return }
-            _ = postEventRecordTo(&psn, base)
-        }
-        up.withUnsafeMutableBufferPointer { buf in
-            guard let base = buf.baseAddress else { return }
-            _ = postEventRecordTo(&psn, base)
+        withUnsafeMutablePointer(to: &psn) { psnPtr in
+            let rawPSN = UnsafeMutableRawPointer(psnPtr)
+            down.withUnsafeMutableBufferPointer { buf in
+                guard let base = buf.baseAddress else { return }
+                _ = postEventRecordTo(rawPSN, base)
+            }
+            up.withUnsafeMutableBufferPointer { buf in
+                guard let base = buf.baseAddress else { return }
+                _ = postEventRecordTo(rawPSN, base)
+            }
         }
 
         return frontResult == .success
