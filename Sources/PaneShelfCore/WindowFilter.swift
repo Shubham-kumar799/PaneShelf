@@ -2,6 +2,7 @@ import Foundation
 
 public struct WindowFilterItem: Equatable, Sendable {
     public var title: String
+    public var customName: String?
     public var appName: String
     public var bundleIdentifier: String
     public var subtitle: String?
@@ -9,12 +10,14 @@ public struct WindowFilterItem: Equatable, Sendable {
 
     public init(
         title: String,
+        customName: String? = nil,
         appName: String,
         bundleIdentifier: String,
         subtitle: String? = nil,
         shelfName: String? = nil
     ) {
         self.title = title
+        self.customName = customName
         self.appName = appName
         self.bundleIdentifier = bundleIdentifier
         self.subtitle = subtitle
@@ -26,7 +29,7 @@ public struct WindowFilter: Sendable {
     public init() {}
 
     /// Returns true if every whitespace-separated token in `query` appears (case-insensitively)
-    /// across the item's title, appName, bundleIdentifier, subtitle, or shelfName.
+    /// across the item's title, customName, appName, bundleIdentifier, subtitle, or shelfName.
     public static func matches(item: WindowFilterItem, query: String) -> Bool {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return true }
@@ -39,6 +42,7 @@ public struct WindowFilter: Sendable {
 
         let haystack = [
             item.title,
+            item.customName ?? "",
             item.appName,
             item.bundleIdentifier,
             item.subtitle ?? "",

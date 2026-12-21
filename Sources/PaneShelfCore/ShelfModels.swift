@@ -145,18 +145,40 @@ public struct ShelfSnapshot: Codable, Equatable, Sendable {
     public var collapsedAppBundleIDs: Set<String>
     public var hiddenAppBundleIDs: Set<String>
     public var pinnedWindowKeys: Set<String>
+    public var windowAliases: [String: String]
 
     public init(
         version: Int = 1,
         shelves: [ShelfDefinition] = [],
         collapsedAppBundleIDs: Set<String> = [],
         hiddenAppBundleIDs: Set<String> = [],
-        pinnedWindowKeys: Set<String> = []
+        pinnedWindowKeys: Set<String> = [],
+        windowAliases: [String: String] = [:]
     ) {
         self.version = version
         self.shelves = shelves
         self.collapsedAppBundleIDs = collapsedAppBundleIDs
         self.hiddenAppBundleIDs = hiddenAppBundleIDs
         self.pinnedWindowKeys = pinnedWindowKeys
+        self.windowAliases = windowAliases
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case version
+        case shelves
+        case collapsedAppBundleIDs
+        case hiddenAppBundleIDs
+        case pinnedWindowKeys
+        case windowAliases
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.version = try container.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        self.shelves = try container.decodeIfPresent([ShelfDefinition].self, forKey: .shelves) ?? []
+        self.collapsedAppBundleIDs = try container.decodeIfPresent(Set<String>.self, forKey: .collapsedAppBundleIDs) ?? []
+        self.hiddenAppBundleIDs = try container.decodeIfPresent(Set<String>.self, forKey: .hiddenAppBundleIDs) ?? []
+        self.pinnedWindowKeys = try container.decodeIfPresent(Set<String>.self, forKey: .pinnedWindowKeys) ?? []
+        self.windowAliases = try container.decodeIfPresent([String: String].self, forKey: .windowAliases) ?? [:]
     }
 }

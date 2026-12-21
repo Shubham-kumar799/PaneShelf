@@ -110,4 +110,83 @@ final class ShelfStoreTests: XCTestCase {
         XCTAssertTrue(reloaded.isAppHidden(bundleIdentifier: "com.tinyspeck.slackmacgap"))
         XCTAssertTrue(reloaded.isPinned(signature: sig))
     }
+
+    func testWindowAliasPersistenceAndClearing() {
+        let store = ShelfStore(storageURL: storageURL, seedDefaultsIfMissing: false)
+        let sig = WindowSignature(
+            bundleIdentifier: "com.google.antigravity",
+            title: "Workspace — main",
+            documentPath: nil
+        )
+
+        XCTAssertNil(store.customName(for: sig))
+
+        store.setCustomName("  Backend API  ", for: sig)
+        XCTAssertEqual(store.customName(for: sig), "Backend API")
+
+        let reloaded = ShelfStore(storageURL: storageURL, seedDefaultsIfMissing: false)
+        XCTAssertEqual(reloaded.customName(for: sig), "Backend API")
+
+        reloaded.setCustomName("Frontend UI", for: sig)
+        XCTAssertEqual(reloaded.customName(for: sig), "Frontend UI")
+
+        reloaded.setCustomName("   ", for: sig)
+        XCTAssertNil(reloaded.customName(for: sig))
+
+        let afterClear = ShelfStore(storageURL: storageURL, seedDefaultsIfMissing: false)
+        XCTAssertNil(afterClear.customName(for: sig))
+
+        afterClear.setCustomName("Temp Name", for: sig)
+        afterClear.removeCustomName(for: sig)
+        XCTAssertNil(afterClear.customName(for: sig))
+    }
+
+    func testLegacySnapshotWithoutWindowAliasesDecodesSafely() throws {
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let shelfID = UUID()
+        let legacyJSON = """
+        {
+          "version": 1,
+          "shelves": [
+            {
+              "id": "\(shelfID.uuidString)",
+              "name": "Existing Work",
+              "colorHex": "#4F7DF3",
+              "iconName": "laptopcomputer",
+              "isCollapsed": false,
+              "isHiddenGroup": false,
+              "sortOrder": 0,
+              "windowSignatures": []
+            }
+          ],
+          "collapsedAppBundleIDs": [],
+          "hiddenAppBundleIDs": [],
+          "pinnedWindowKeys": []
+        }
+        """
+        try Data(legacyJSON.utf8).write(to: storageURL)
+
+        let store = ShelfStore(storageURL: storageURL, seedDefaultsIfMissing: true)
+        XCTAssertEqual(store.shelves.count, 1)
+        XCTAssertEqual(store.shelves[0].id, shelfID)
+        XCTAssertEqual(store.shelves[0].name, "Existing Work")
+        XCTAssertTrue(store.windowAliases.isEmpty)
+    }
+
+    func testWindowFilterMatchesCustomNameTitleAndAppName() {
+        let item = WindowFilterItem(
+            title: "PaneShelf — WindowMonitor.swift",
+            customName: "Mac App Refactor",
+            appName: "Antigravity IDE",
+            bundleIdentifier: "com.google.antigravity",
+            subtitle: "Antigravity IDE · PaneShelf",
+            shelfName: "Work"
+        )
+
+        XCTAssertTrue(WindowFilter.matches(item: item, query: "refactor"))
+        XCTAssertTrue(WindowFilter.matches(item: item, query: "mac refactor"))
+        XCTAssertTrue(WindowFilter.matches(item: item, query: "WindowMonitor"))
+        XCTAssertTrue(WindowFilter.matches(item: item, query: "antigravity work"))
+        XCTAssertFalse(WindowFilter.matches(item: item, query: "safari"))
+    }
 }

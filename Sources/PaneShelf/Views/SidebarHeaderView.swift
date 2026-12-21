@@ -20,12 +20,6 @@ struct SidebarHeaderView: View {
                     }
                     Text("PaneShelf")
                         .font(.system(size: 13, weight: .semibold))
-                    Text("\(viewModel.totalOpenWindowCount)")
-                        .font(.system(size: 10, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(Capsule().fill(Color.primary.opacity(0.08)))
                 }
 
                 Spacer(minLength: 4)
@@ -36,14 +30,6 @@ struct SidebarHeaderView: View {
                     tint: nil
                 ) {
                     viewModel.presentCreateShelf()
-                }
-
-                HeaderIconButton(
-                    systemName: viewModel.isDesktopHidden ? "macwindow.on.rectangle" : "menubar.dock.rectangle",
-                    helpText: viewModel.isDesktopHidden ? "Restore Windows (⌃⌥D)" : "Show Desktop (⌃⌥D)",
-                    tint: viewModel.isDesktopHidden ? settings.accentColor : nil
-                ) {
-                    viewModel.toggleShowDesktop()
                 }
 
                 HeaderIconButton(

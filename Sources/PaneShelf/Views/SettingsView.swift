@@ -20,7 +20,7 @@ struct SettingsView: View {
 
             behaviorTab
                 .tabItem {
-                    Label("Behavior & Tiling", systemImage: "rectangle.split.2x2")
+                    Label("Behavior", systemImage: "slider.horizontal.3")
                 }
 
             permissionsTab
@@ -140,32 +140,25 @@ struct SettingsView: View {
 
     private var behaviorTab: some View {
         Form {
-            HStack {
-                Text("Auto-Hide Delay")
-                Slider(value: $settings.autoHideDelay, in: 0.3...5.0, step: 0.1)
-                Text(String(format: "%.1fs", settings.autoHideDelay))
-                    .font(.system(.body, design: .monospaced))
-                    .frame(width: 48, alignment: .trailing)
-            }
-
-            HStack {
-                Text("Window Tile Gap")
-                Slider(value: $settings.windowGap, in: 0...24, step: 2)
-                Text("\(Int(settings.windowGap)) px")
-                    .font(.system(.body, design: .monospaced))
-                    .frame(width: 56, alignment: .trailing)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Auto-Hide Delay")
+                    Slider(value: $settings.autoHideDelay, in: 0.5...10.0, step: 0.5)
+                    Text(String(format: "%.1fs", settings.autoHideDelay))
+                        .font(.system(.body, design: .monospaced))
+                        .frame(width: 52, alignment: .trailing)
+                }
+                Text("Closes after the cursor leaves the panel with no interaction, or immediately when you click outside.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Toggle("Show windows from all Spaces", isOn: $settings.showAllSpaces)
-            Toggle("Show minimized & hidden windows (dimmed)", isOn: $settings.showMinimizedWindows)
-            Toggle("Collapsing a group minimizes its windows", isOn: $settings.collapseMinimizesWindows)
-            Toggle("Enable global tiling hotkeys (⌃⌥ + Arrows / ↩ / C)", isOn: $settings.enableTilingHotkeys)
 
             Section("Shortcuts Reference") {
                 LabeledContent("Toggle / Focus Sidebar", value: "⌥S")
-                LabeledContent("Show Desktop / Restore", value: "⌃⌥D")
-                LabeledContent("Tile Halves", value: "⌃⌥← → ↑ ↓")
-                LabeledContent("Maximize / Center", value: "⌃⌥↩ / ⌃⌥C")
+                LabeledContent("Filter Windows", value: "⌘F")
+                LabeledContent("Navigate / Focus", value: "↑ ↓ / ↩")
             }
         }
         .formStyle(.grouped)
@@ -178,7 +171,7 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Accessibility")
                             .font(.headline)
-                        Text("Required to list, focus, minimize, and tile windows (under Device Control / System & App Protection Override on macOS 27).")
+                        Text("Required to list and switch windows across Spaces (under Device Control / System & App Protection Override on macOS 27).")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -225,7 +218,7 @@ struct SettingsView: View {
             Section("About PaneShelf") {
                 LabeledContent("Version", value: "1.0.0")
                 LabeledContent("Architecture", value: "Native Swift · SwiftUI · AppKit")
-                Text("Lightweight menu bar window manager with custom project shelves, non-activating sidebar, and sidebar-aware tiling.")
+                Text("Lightweight menu bar workspace switcher with custom shelves, persistent window names, and instant cross-Space jumping.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

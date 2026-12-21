@@ -3,13 +3,6 @@ import Foundation
 
 enum HotKeyAction: UInt32 {
     case toggleSidebar = 1
-    case showDesktop = 2
-    case tileLeftHalf = 3
-    case tileRightHalf = 4
-    case tileTopHalf = 5
-    case tileBottomHalf = 6
-    case tileMaximize = 7
-    case tileCenter = 8
 }
 
 final class HotKeyManager {
@@ -31,23 +24,10 @@ final class HotKeyManager {
         }
     }
 
-    func registerAll(enableTilingHotkeys: Bool) {
+    func registerAll() {
         unregisterAll()
-
         // Option + S: toggle / focus sidebar
         register(keyCode: UInt32(kVK_ANSI_S), modifiers: UInt32(optionKey), id: .toggleSidebar)
-        // Control + Option + D: show desktop / restore
-        register(keyCode: UInt32(kVK_ANSI_D), modifiers: UInt32(controlKey | optionKey), id: .showDesktop)
-
-        if enableTilingHotkeys {
-            let mods = UInt32(controlKey | optionKey)
-            register(keyCode: UInt32(kVK_LeftArrow), modifiers: mods, id: .tileLeftHalf)
-            register(keyCode: UInt32(kVK_RightArrow), modifiers: mods, id: .tileRightHalf)
-            register(keyCode: UInt32(kVK_UpArrow), modifiers: mods, id: .tileTopHalf)
-            register(keyCode: UInt32(kVK_DownArrow), modifiers: mods, id: .tileBottomHalf)
-            register(keyCode: UInt32(kVK_Return), modifiers: mods, id: .tileMaximize)
-            register(keyCode: UInt32(kVK_ANSI_C), modifiers: mods, id: .tileCenter)
-        }
     }
 
     func unregisterAll() {

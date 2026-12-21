@@ -14,7 +14,7 @@ struct PermissionBannerView: View {
                     .font(.system(size: 12, weight: .semibold))
             }
 
-            Text("PaneShelf needs Accessibility permission to see, switch, minimize, and tile your open windows.")
+            Text("PaneShelf needs Accessibility permission to see and switch your open windows across Spaces.")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

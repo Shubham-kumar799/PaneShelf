@@ -78,6 +78,17 @@ struct SidebarRootView: View {
                 }
             )
         }
+        .sheet(item: $viewModel.renamingWindow) { window in
+            RenameWindowSheet(
+                window: window,
+                currentCustomName: viewModel.customName(for: window),
+                onCancel: { viewModel.renamingWindow = nil },
+                onReset: { viewModel.resetWindowName(for: window) },
+                onSave: { newName in
+                    viewModel.saveWindowName(newName, for: window)
+                }
+            )
+        }
     }
 
     private var edgeBorderAlignment: Alignment {
@@ -253,5 +264,88 @@ private struct ShelfEditorSheet: View {
         }
         .padding(16)
         .frame(width: 256)
+    }
+}
+
+private struct RenameWindowSheet: View {
+    let window: LiveWindow
+    let currentCustomName: String?
+    let onCancel: () -> Void
+    let onReset: () -> Void
+    let onSave: (String) -> Void
+
+    @State private var name: String
+    @FocusState private var nameFieldFocused: Bool
+
+    init(
+        window: LiveWindow,
+        currentCustomName: String?,
+        onCancel: @escaping () -> Void,
+        onReset: @escaping () -> Void,
+        onSave: @escaping (String) -> Void
+    ) {
+        self.window = window
+        self.currentCustomName = currentCustomName
+        self.onCancel = onCancel
+        self.onReset = onReset
+        self.onSave = onSave
+        _name = State(initialValue: currentCustomName ?? window.displayTitle)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Rename Window")
+                .font(.system(size: 14, weight: .semibold))
+
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Custom Name")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                TextField("e.g. API Server, Docs, Refactor", text: $name)
+                    .textFieldStyle(.roundedBorder)
+                    .focused($nameFieldFocused)
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Original Window")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.tertiary)
+                Text("\(window.appName) — \(window.displayTitle)")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+            }
+
+            HStack(spacing: 8) {
+                if currentCustomName != nil {
+                    Button("Reset") {
+                        onReset()
+                    }
+                    .foregroundStyle(.secondary)
+                }
+
+                Spacer()
+
+                Button("Cancel") {
+                    onCancel()
+                }
+                .keyboardShortcut(.cancelAction)
+
+                Button("Save") {
+                    onSave(name)
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+            }
+            .padding(.top, 4)
+        }
+        .padding(16)
+        .frame(width: 280)
+        .onAppear {
+            DispatchQueue.main.async {
+                nameFieldFocused = true
+            }
+        }
     }
 }

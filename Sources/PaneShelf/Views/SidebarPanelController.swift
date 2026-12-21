@@ -114,14 +114,18 @@ final class SidebarPanelController {
     private var currentScreen: NSScreen?
     private var isSidebarVisible = false
     private var isHoveringSidebar = false
-    private var autoHideTimer: Timer?
+    private var isMenuTracking = false
     private var edgePollTimer: Timer?
     private var keyMonitor: Any?
+    private var localInteractionMonitor: Any?
     private var outsideClickMonitor: Any?
     private var screenObserver: NSObjectProtocol?
     private var spaceObserver: NSObjectProtocol?
+    private var menuObservers: [NSObjectProtocol] = []
     private var suppressEdgeTriggerUntil: Date = .distantPast
     private var lastShownAt: Date = .distantPast
+    private var lastCursorInsideAt: Date = .distantPast
+    private var lastPanelInteractionAt: Date = .distantPast
     private var cancellables: Set<AnyCancellable> = []
 
     var activeScreen: NSScreen? {
@@ -153,12 +157,14 @@ final class SidebarPanelController {
     }
 
     func stop() {
-        autoHideTimer?.invalidate()
-        autoHideTimer = nil
         stopEdgePollTimer()
         if let keyMonitor {
             NSEvent.removeMonitor(keyMonitor)
             self.keyMonitor = nil
+        }
+        if let localInteractionMonitor {
+            NSEvent.removeMonitor(localInteractionMonitor)
+            self.localInteractionMonitor = nil
         }
         if let outsideClickMonitor {
             NSEvent.removeMonitor(outsideClickMonitor)
@@ -172,6 +178,10 @@ final class SidebarPanelController {
             NSWorkspace.shared.notificationCenter.removeObserver(spaceObserver)
             self.spaceObserver = nil
         }
+        for observer in menuObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        menuObservers.removeAll()
         for trigger in edgeTriggerPanels {
             trigger.orderOut(nil)
         }
@@ -268,6 +278,15 @@ final class SidebarPanelController {
                 }
             }
             .store(in: &cancellables)
+
+        viewModel.$renamingWindow
+            .receive(on: RunLoop.main)
+            .sink { [weak self] window in
+                if window != nil {
+                    self?.sidebarPanel?.makeKeyAndOrderFront(nil)
+                }
+            }
+            .store(in: &cancellables)
     }
 
     private func installMonitors() {
@@ -291,12 +310,49 @@ final class SidebarPanelController {
             }
         }
 
+        let beginMenuObserver = NotificationCenter.default.addObserver(
+            forName: NSMenu.didBeginTrackingNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.isMenuTracking = true
+                self?.lastPanelInteractionAt = Date()
+            }
+        }
+        let endMenuObserver = NotificationCenter.default.addObserver(
+            forName: NSMenu.didEndTrackingNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.isMenuTracking = false
+                self?.lastPanelInteractionAt = Date()
+            }
+        }
+        menuObservers = [beginMenuObserver, endMenuObserver]
+
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             MainActor.assumeIsolated {
                 guard let self, let panel = self.sidebarPanel, panel.isKeyWindow else {
                     return event
                 }
+                self.lastPanelInteractionAt = Date()
                 return self.handleKeyDown(event) ? nil : event
+            }
+        }
+
+        localInteractionMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel, .keyDown, .leftMouseDragged]
+        ) { [weak self] event in
+            MainActor.assumeIsolated {
+                guard let self, let panel = self.sidebarPanel, self.isSidebarVisible else {
+                    return event
+                }
+                if event.window === panel || (event.type == .keyDown && panel.isKeyWindow) {
+                    self.lastPanelInteractionAt = Date()
+                }
+                return event
             }
         }
 
@@ -312,8 +368,6 @@ final class SidebarPanelController {
     // MARK: - Presentation Control
 
     func applyPresentationMode(initial: Bool) {
-        autoHideTimer?.invalidate()
-        autoHideTimer = nil
         switch settings.presentationMode {
         case .lockedVisible:
             stopEdgePollTimer()
@@ -326,7 +380,9 @@ final class SidebarPanelController {
                 hideSidebar(animated: false)
             } else {
                 suppressEdgeTriggerUntil = Date().addingTimeInterval(0.35)
-                scheduleAutoHideIfNeeded()
+                let now = Date()
+                lastPanelInteractionAt = now
+                lastCursorInsideAt = now
             }
         }
     }
@@ -365,9 +421,13 @@ final class SidebarPanelController {
         if makeKey {
             panel.makeKey()
         }
+
+        let now = Date()
         isSidebarVisible = true
-        lastShownAt = Date()
-        autoHideTimer?.invalidate()
+        lastShownAt = now
+        lastPanelInteractionAt = now
+        lastCursorInsideAt = now
+        isHoveringSidebar = targetFrame.insetBy(dx: -8, dy: -8).contains(NSEvent.mouseLocation)
         hideEdgeTriggers()
 
         if animated {
@@ -383,10 +443,9 @@ final class SidebarPanelController {
 
     func hideSidebar(animated: Bool = true) {
         guard let panel = sidebarPanel, isSidebarVisible else { return }
-        autoHideTimer?.invalidate()
-        autoHideTimer = nil
         let targetFrame = panelFrame(on: currentScreen, visible: false)
         isSidebarVisible = false
+        isHoveringSidebar = false
 
         if animated {
             NSAnimationContext.runAnimationGroup({ context in
@@ -591,9 +650,33 @@ final class SidebarPanelController {
                 }
             }
         } else if let panel = sidebarPanel {
+            let now = Date()
             let inside = panel.frame.insetBy(dx: -8, dy: -8).contains(mouse)
-            if inside != isHoveringSidebar {
-                handleSidebarHover(inside)
+            isHoveringSidebar = inside
+            if inside {
+                lastCursorInsideAt = now
+                return
+            }
+
+            let hasChildWindows = !(panel.childWindows?.isEmpty ?? true)
+            let hasAttachedSheet = panel.attachedSheet != nil
+            let isBlocked = isMenuTracking ||
+                NSEvent.pressedMouseButtons != 0 ||
+                viewModel.isDragging ||
+                viewModel.isPopoverOpen ||
+                hasChildWindows ||
+                hasAttachedSheet ||
+                viewModel.shelfSheetMode != nil ||
+                viewModel.renamingWindow != nil
+
+            if isBlocked {
+                lastPanelInteractionAt = now
+                return
+            }
+
+            let lastActivity = max(lastShownAt, max(lastCursorInsideAt, lastPanelInteractionAt))
+            if now.timeIntervalSince(lastActivity) >= settings.autoHideDelay {
+                hideSidebar(animated: true)
             }
         }
     }
@@ -628,11 +711,13 @@ final class SidebarPanelController {
               settings.presentationMode == .autoHide,
               let panel = sidebarPanel,
               Date().timeIntervalSince(lastShownAt) >= 0.15,
+              !isMenuTracking,
               !viewModel.isDragging,
               !viewModel.isPopoverOpen,
               panel.childWindows?.isEmpty ?? true,
               panel.attachedSheet == nil,
-              viewModel.shelfSheetMode == nil else {
+              viewModel.shelfSheetMode == nil,
+              viewModel.renamingWindow == nil else {
             return
         }
         if !panel.frame.contains(NSEvent.mouseLocation) {
@@ -652,35 +737,7 @@ final class SidebarPanelController {
     private func handleSidebarHover(_ hovering: Bool) {
         isHoveringSidebar = hovering
         if hovering {
-            autoHideTimer?.invalidate()
-            autoHideTimer = nil
-        } else {
-            scheduleAutoHideIfNeeded()
-        }
-    }
-
-    private func scheduleAutoHideIfNeeded() {
-        autoHideTimer?.invalidate()
-        guard settings.presentationMode == .autoHide, isSidebarVisible else { return }
-        let delay = max(0.3, settings.autoHideDelay)
-        autoHideTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
-            Task { @MainActor in
-                guard let self else { return }
-                let hasChildWindows = !(self.sidebarPanel?.childWindows?.isEmpty ?? true)
-                let hasAttachedSheet = self.sidebarPanel?.attachedSheet != nil
-                guard self.settings.presentationMode == .autoHide,
-                      !self.isHoveringSidebar,
-                      !self.viewModel.isSearchFocused,
-                      !self.viewModel.isDragging,
-                      !self.viewModel.isPopoverOpen,
-                      !hasChildWindows,
-                      !hasAttachedSheet,
-                      self.viewModel.shelfSheetMode == nil else {
-                    self.scheduleAutoHideIfNeeded()
-                    return
-                }
-                self.hideSidebar(animated: true)
-            }
+            lastCursorInsideAt = Date()
         }
     }
 

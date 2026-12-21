@@ -1,5 +1,4 @@
 import AppKit
-import Combine
 import PaneShelfCore
 
 @MainActor
@@ -14,7 +13,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var settingsController: SettingsWindowController!
     private var hotKeyManager: HotKeyManager!
     private var statusItem: NSStatusItem?
-    private var cancellables: Set<AnyCancellable> = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -41,7 +39,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         setupStatusItem()
         setupHotKeys()
-        bindSettings()
 
         windowMonitor.start()
         if settings.showThumbnails {
@@ -88,12 +85,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         toggleItem.target = self
         menu.addItem(toggleItem)
 
-        let desktopTitle = viewModel.isDesktopHidden ? "Restore Windows" : "Show Desktop"
-        let desktopItem = NSMenuItem(title: desktopTitle, action: #selector(showDesktopAction), keyEquivalent: "d")
-        desktopItem.keyEquivalentModifierMask = [.control, .option]
-        desktopItem.target = self
-        menu.addItem(desktopItem)
-
         menu.addItem(.separator())
 
         let shelvesItem = NSMenuItem(title: "Group by Shelves", action: #selector(groupByShelvesAction), keyEquivalent: "")
@@ -133,7 +124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(quitItem)
     }
 
-    // MARK: - HotKeys & Bindings
+    // MARK: - HotKeys
 
     private func setupHotKeys() {
         hotKeyManager = HotKeyManager { [weak self] action in
@@ -141,37 +132,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self?.handleHotKey(action)
             }
         }
-        hotKeyManager.registerAll(enableTilingHotkeys: settings.enableTilingHotkeys)
-    }
-
-    private func bindSettings() {
-        settings.$enableTilingHotkeys
-            .dropFirst()
-            .receive(on: RunLoop.main)
-            .sink { [weak self] enabled in
-                self?.hotKeyManager.registerAll(enableTilingHotkeys: enabled)
-            }
-            .store(in: &cancellables)
+        hotKeyManager.registerAll()
     }
 
     private func handleHotKey(_ action: HotKeyAction) {
         switch action {
         case .toggleSidebar:
             sidebarController.toggleSidebar()
-        case .showDesktop:
-            viewModel.toggleShowDesktop()
-        case .tileLeftHalf:
-            viewModel.tileActiveWindow(position: .leftHalf)
-        case .tileRightHalf:
-            viewModel.tileActiveWindow(position: .rightHalf)
-        case .tileTopHalf:
-            viewModel.tileActiveWindow(position: .topHalf)
-        case .tileBottomHalf:
-            viewModel.tileActiveWindow(position: .bottomHalf)
-        case .tileMaximize:
-            viewModel.tileActiveWindow(position: .maximize)
-        case .tileCenter:
-            viewModel.tileActiveWindow(position: .center)
         }
     }
 
@@ -179,10 +146,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func toggleSidebarAction() {
         sidebarController.toggleSidebar()
-    }
-
-    @objc private func showDesktopAction() {
-        viewModel.toggleShowDesktop()
     }
 
     @objc private func groupByShelvesAction() {

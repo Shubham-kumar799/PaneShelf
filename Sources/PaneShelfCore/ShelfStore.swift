@@ -6,6 +6,7 @@ public final class ShelfStore {
     public private(set) var collapsedAppBundleIDs: Set<String> = []
     public private(set) var hiddenAppBundleIDs: Set<String> = []
     public private(set) var pinnedWindowKeys: Set<String> = []
+    public private(set) var windowAliases: [String: String] = [:]
 
     private let fileManager: FileManager
     private let encoder: JSONEncoder
@@ -50,6 +51,7 @@ public final class ShelfStore {
             collapsedAppBundleIDs = []
             hiddenAppBundleIDs = []
             pinnedWindowKeys = []
+            windowAliases = [:]
             return
         }
 
@@ -61,6 +63,7 @@ public final class ShelfStore {
             collapsedAppBundleIDs = snapshot.collapsedAppBundleIDs
             hiddenAppBundleIDs = snapshot.hiddenAppBundleIDs
             pinnedWindowKeys = snapshot.pinnedWindowKeys
+            windowAliases = snapshot.windowAliases
         } catch {
             if seedDefaultsIfMissing {
                 shelves = Self.defaultShelves()
@@ -70,6 +73,7 @@ public final class ShelfStore {
             collapsedAppBundleIDs = []
             hiddenAppBundleIDs = []
             pinnedWindowKeys = []
+            windowAliases = [:]
         }
     }
 
@@ -81,7 +85,8 @@ public final class ShelfStore {
             shelves: shelves,
             collapsedAppBundleIDs: collapsedAppBundleIDs,
             hiddenAppBundleIDs: hiddenAppBundleIDs,
-            pinnedWindowKeys: pinnedWindowKeys
+            pinnedWindowKeys: pinnedWindowKeys,
+            windowAliases: windowAliases
         )
         do {
             let directory = storageURL.deletingLastPathComponent()
@@ -324,5 +329,30 @@ public final class ShelfStore {
         }
         save()
         return nowPinned
+    }
+
+    // MARK: - Window Aliases
+
+    public func customName(for signature: WindowSignature) -> String? {
+        windowAliases[signature.canonicalKey]
+    }
+
+    public func setCustomName(_ name: String?, for signature: WindowSignature) {
+        let key = signature.canonicalKey
+        let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmed.isEmpty {
+            if windowAliases.removeValue(forKey: key) != nil {
+                save()
+            }
+        } else {
+            windowAliases[key] = trimmed
+            save()
+        }
+    }
+
+    public func removeCustomName(for signature: WindowSignature) {
+        if windowAliases.removeValue(forKey: signature.canonicalKey) != nil {
+            save()
+        }
     }
 }

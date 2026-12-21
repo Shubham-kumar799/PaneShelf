@@ -18,6 +18,11 @@ struct ShelfSectionView: View {
         !section.isCollapsed || isSearchActive
     }
 
+    private var acceptsDrops: Bool {
+        if case .app = section.kind { return false }
+        return true
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             sectionHeader
@@ -35,20 +40,10 @@ struct ShelfSectionView: View {
                     sectionContextMenu
                 }
                 .modifier(OptionalShelfDraggable(section: section))
-                .dropDestination(for: String.self) { items, _ in
-                    viewModel.handleDrop(payloads: items, onSection: section)
-                } isTargeted: { targeted in
-                    isDropTargeted = targeted
-                }
 
             if showsWindows {
                 if section.windows.isEmpty {
                     emptyRow
-                        .dropDestination(for: String.self) { items, _ in
-                            viewModel.handleDrop(payloads: items, onSection: section)
-                        } isTargeted: { targeted in
-                            isDropTargeted = targeted
-                        }
                 } else {
                     ForEach(section.windows) { window in
                         WindowRowView(
@@ -57,24 +52,43 @@ struct ShelfSectionView: View {
                             thumbnail: viewModel.settings.showThumbnails
                                 ? window.cgWindowID.flatMap { viewModel.thumbnailService.thumbnails[$0] }
                                 : nil,
+                            displayName: viewModel.displayName(for: window),
+                            displaySubtitle: viewModel.displaySubtitle(for: window),
+                            hasCustomName: viewModel.customName(for: window) != nil,
                             isSelected: viewModel.selectedWindowID == window.id,
                             accentColor: viewModel.settings.accentColor,
                             density: viewModel.settings.rowDensity,
                             shelves: viewModel.allShelves,
                             currentShelfID: viewModel.shelfID(for: window),
                             onFocus: { viewModel.focus(window) },
-                            onToggleMinimized: { viewModel.toggleMinimized(window) },
+                            onRename: { viewModel.presentRenameWindow(window) },
+                            onResetName: { viewModel.resetWindowName(for: window) },
                             onClose: { viewModel.close(window) },
-                            onTile: { position in viewModel.tile(window, position: position) },
                             onAssignShelf: { shelfID in viewModel.assignWindow(window, toShelfID: shelfID) },
                             onRemoveFromShelf: { viewModel.removeWindowFromShelf(window) },
-                            onPopoverVisibilityChanged: { open in viewModel.setPopoverOpen(open) }
+                            onCreateShelf: { viewModel.presentCreateShelf() }
                         )
                     }
                 }
             }
         }
-        .padding(.horizontal, 8)
+        .padding(4)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(isDropTargeted ? accent.opacity(0.10) : Color.clear)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(isDropTargeted ? accent : Color.clear, lineWidth: 1.5)
+                )
+        )
+        .contentShape(Rectangle())
+        .dropDestination(for: String.self) { items, _ in
+            guard acceptsDrops else { return false }
+            return viewModel.handleDrop(payloads: items, onSection: section)
+        } isTargeted: { targeted in
+            isDropTargeted = acceptsDrops && targeted
+        }
+        .padding(.horizontal, 4)
     }
 
     private var sectionHeader: some View {
@@ -95,7 +109,7 @@ struct ShelfSectionView: View {
 
             Text(section.title)
                 .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(section.allMinimizedOrHidden ? .secondary : .primary)
+                .foregroundStyle(.primary)
                 .lineLimit(1)
 
             Text("\(section.totalCount)")
@@ -107,63 +121,35 @@ struct ShelfSectionView: View {
 
             Spacer(minLength: 4)
 
-            if (isHeaderHovering || section.allMinimizedOrHidden) && !section.windows.isEmpty {
-                HStack(spacing: 2) {
-                    Button {
-                        viewModel.toggleSectionHidden(section)
-                    } label: {
-                        Image(systemName: section.allMinimizedOrHidden ? "eye.slash" : "eye")
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(section.allMinimizedOrHidden ? .orange : .secondary)
-                            .frame(width: 20, height: 20)
-                            .background(
-                                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                    .fill(Color.primary.opacity(0.07))
-                            )
+            if isHeaderHovering, case .shelf(let shelf) = section.kind {
+                Menu {
+                    Button("Edit Shelf…") {
+                        viewModel.presentEditShelf(shelf)
                     }
-                    .buttonStyle(.plain)
-                    .help(section.allMinimizedOrHidden ? "Show Group" : "Minimize Group")
-
-                    Menu {
-                        ForEach(GroupTileLayout.allCases) { layout in
-                            Button {
-                                viewModel.tileSection(section, layout: layout)
-                            } label: {
-                                Label(layout.displayName, systemImage: layout.symbolName)
-                            }
-                        }
-                        Divider()
-                        Button {
-                            viewModel.showOnlySection(section)
-                        } label: {
-                            Label("Show Only (Focus Mode)", systemImage: "viewfinder")
-                        }
-                    } label: {
-                        Image(systemName: "rectangle.3.group")
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 20, height: 20)
-                            .background(
-                                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                    .fill(Color.primary.opacity(0.07))
-                            )
+                    Button("Delete Shelf", role: .destructive) {
+                        viewModel.deleteShelf(shelf)
                     }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
-                    .help("Tile or Focus Group")
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 20, height: 20)
+                        .background(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .fill(Color.primary.opacity(0.07))
+                        )
                 }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("Shelf Options")
             }
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 5)
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(isDropTargeted ? accent.opacity(0.20) : (isHeaderHovering ? Color.primary.opacity(0.04) : Color.clear))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(isDropTargeted ? accent : Color.clear, lineWidth: 1.5)
-                )
+                .fill(isHeaderHovering ? Color.primary.opacity(0.04) : Color.clear)
         )
     }
 
@@ -215,25 +201,6 @@ struct ShelfSectionView: View {
 
     @ViewBuilder
     private var sectionContextMenu: some View {
-        if !section.windows.isEmpty {
-            Button(section.allMinimizedOrHidden ? "Restore All Windows" : "Minimize All Windows") {
-                viewModel.toggleSectionHidden(section)
-            }
-            Button("Show Only (Focus Mode)") {
-                viewModel.showOnlySection(section)
-            }
-            Menu("Tile Group") {
-                ForEach(GroupTileLayout.allCases) { layout in
-                    Button {
-                        viewModel.tileSection(section, layout: layout)
-                    } label: {
-                        Label(layout.displayName, systemImage: layout.symbolName)
-                    }
-                }
-            }
-            Divider()
-        }
-
         if case .shelf(let shelf) = section.kind {
             Button("Edit Shelf…") {
                 viewModel.presentEditShelf(shelf)

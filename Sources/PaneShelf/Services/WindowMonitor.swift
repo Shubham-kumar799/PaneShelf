@@ -22,6 +22,7 @@ private struct CGWindowEntry: Sendable {
 }
 
 private struct CachedWindowInfo: @unchecked Sendable {
+    let pid: pid_t
     let title: String
     let documentPath: String?
     let hasKnownTitle: Bool
@@ -38,6 +39,7 @@ final class WindowMonitor: ObservableObject {
     private var workspaceObservers: [NSObjectProtocol] = []
     private var iconCache: [String: NSImage] = [:]
     private var windowCache: [CGWindowID: CachedWindowInfo] = [:]
+    private var remoteTokenRetryAfter: [CGWindowID: Date] = [:]
     private var scTitleCache: [CGWindowID: String] = [:]
     private var lastSCTitleFetch: Date = .distantPast
     private var isScanning = false
@@ -82,8 +84,7 @@ final class WindowMonitor: ObservableObject {
             iconCache[bundleIdentifier] = image
             return image
         }
-        let fallback = NSWorkspace.shared.icon(for: .applicationBundle)
-        return fallback
+        return NSWorkspace.shared.icon(for: .applicationBundle)
     }
 
     func refresh() {
@@ -130,12 +131,14 @@ final class WindowMonitor: ObservableObject {
         }
 
         let cacheSnapshot = windowCache
+        let retrySnapshot = remoteTokenRetryAfter
         let scTitlesSnapshot = scTitleCache
 
         scanQueue.async { [weak self] in
-            let (scanned, updatedCache) = Self.scanWindows(
+            let (scanned, updatedCache, updatedRetry) = Self.scanWindows(
                 targets: targets,
                 cache: cacheSnapshot,
+                retryAfter: retrySnapshot,
                 scTitles: scTitlesSnapshot
             )
             DispatchQueue.main.async {
@@ -143,6 +146,7 @@ final class WindowMonitor: ObservableObject {
                     guard let self else { return }
                     self.isScanning = false
                     self.windowCache = updatedCache
+                    self.remoteTokenRetryAfter = updatedRetry
                     if self.windows != scanned {
                         self.windows = scanned
                     }
@@ -163,9 +167,21 @@ final class WindowMonitor: ObservableObject {
         ]
 
         for name in names {
-            let observer = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+            let observer = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                let activatedPID = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
                 Task { @MainActor in
-                    self?.refresh()
+                    guard let self else { return }
+                    if name == NSWorkspace.activeSpaceDidChangeNotification {
+                        self.remoteTokenRetryAfter.removeAll()
+                    } else if name == NSWorkspace.didActivateApplicationNotification, let activatedPID {
+                        let pidWindowIDs = self.windowCache.compactMap { entry in
+                            entry.value.pid == activatedPID ? entry.key : nil
+                        }
+                        for wid in pidWindowIDs {
+                            self.remoteTokenRetryAfter.removeValue(forKey: wid)
+                        }
+                    }
+                    self.refresh()
                 }
             }
             workspaceObservers.append(observer)
@@ -188,55 +204,181 @@ final class WindowMonitor: ObservableObject {
         }
     }
 
+    nonisolated private static func publishedAXWindows(for appElement: AXUIElement) -> (windows: [AXUIElement], focused: AXUIElement?) {
+        var result: [AXUIElement] = []
+        let primary = AccessibilityBridge.copyElementsAttribute(appElement, kAXWindowsAttribute)
+        let focused = AccessibilityBridge.copyElementAttribute(appElement, kAXFocusedWindowAttribute)
+        let main = AccessibilityBridge.copyElementAttribute(appElement, kAXMainWindowAttribute)
+
+        func appendUnique(_ element: AXUIElement) {
+            if !result.contains(where: { CFEqual($0, element) }) {
+                result.append(element)
+            }
+        }
+
+        for element in primary {
+            appendUnique(element)
+        }
+        if let focused {
+            appendUnique(focused)
+        }
+        if let main {
+            appendUnique(main)
+        }
+        return (result, focused)
+    }
+
     nonisolated private static func scanWindows(
         targets: [AppScanTarget],
         cache: [CGWindowID: CachedWindowInfo],
+        retryAfter: [CGWindowID: Date],
         scTitles: [CGWindowID: String]
-    ) -> ([LiveWindow], [CGWindowID: CachedWindowInfo]) {
-        let allCGEntries = loadCGWindowEntries()
-        let cgEntriesByPID = Dictionary(grouping: allCGEntries, by: \.pid)
-        let onScreenWindowIDs = loadOnScreenWindowIDs()
+    ) -> ([LiveWindow], [CGWindowID: CachedWindowInfo], [CGWindowID: Date]) {
+        let now = Date()
         let spaceMeta = SkyLightBridge.loadSpaceMetadata()
+        let onScreenWindowIDs = loadOnScreenWindowIDs()
+        let hasManagedQuery = SkyLightBridge.hasManagedWindowQuerySupport && !(spaceMeta?.allSpaceIDs.isEmpty ?? true)
+        let slsRecords = hasManagedQuery
+            ? SkyLightBridge.copyManagedSpaceWindows(spaceIDs: spaceMeta?.allSpaceIDs ?? [])
+            : []
+        let slsByPID = Dictionary(grouping: slsRecords, by: \.pid)
+        let slsByWID = Dictionary(slsRecords.map { ($0.windowID, $0) }, uniquingKeysWith: { first, _ in first })
+
+        let allCGEntries = hasManagedQuery ? [] : loadCGWindowEntries()
+        let cgEntriesByPID = Dictionary(grouping: allCGEntries, by: \.pid)
         let targetsByPID = Dictionary(uniqueKeysWithValues: targets.map { ($0.pid, $0) })
 
         var collected: [LiveWindow] = []
-        var axSeenWindowIDs: Set<CGWindowID> = []
         var nextCache: [CGWindowID: CachedWindowInfo] = [:]
+        var nextRetry = retryAfter
+        var validIDs: Set<CGWindowID> = Set(slsRecords.map(\.windowID))
 
-        // 1. AX scan for current-Space and minimized windows
         for target in targets {
             let appElement = AXUIElementCreateApplication(target.pid)
             AXUIElementSetMessagingTimeout(appElement, 0.3)
 
-            let focusedWindow = target.isFrontmost
-                ? AccessibilityBridge.copyElementAttribute(appElement, kAXFocusedWindowAttribute)
-                : nil
-
-            let axWindows = AccessibilityBridge.copyElementsAttribute(appElement, kAXWindowsAttribute)
+            let published = publishedAXWindows(for: appElement)
+            let focusedWindow = target.isFrontmost ? published.focused : nil
+            let appSLSRecords = slsByPID[target.pid] ?? []
             let cgCandidates = cgEntriesByPID[target.pid] ?? []
 
-            for (index, axWindow) in axWindows.enumerated() {
+            var candidates: [(element: AXUIElement, wid: CGWindowID?)] = []
+            var seenWIDs: Set<CGWindowID> = []
+            var seenElements: [AXUIElement] = []
+
+            for axWindow in published.windows {
+                guard !seenElements.contains(where: { CFEqual($0, axWindow) }) else { continue }
+                seenElements.append(axWindow)
+                var wid = AccessibilityBridge.windowID(for: axWindow)
+                if wid == nil && !cgCandidates.isEmpty {
+                    let rawTitle = AccessibilityBridge.copyStringAttribute(axWindow, kAXTitleAttribute) ?? ""
+                    let pos = AccessibilityBridge.copyPointAttribute(axWindow, kAXPositionAttribute) ?? .zero
+                    let size = AccessibilityBridge.copySizeAttribute(axWindow, kAXSizeAttribute) ?? .zero
+                    let rect = ScreenRect(
+                        x: Double(pos.x),
+                        y: Double(pos.y),
+                        width: Double(size.width),
+                        height: Double(size.height)
+                    )
+                    wid = fallbackCGWindowID(title: rawTitle, rect: rect, candidates: cgCandidates)
+                }
+                if let wid {
+                    guard seenWIDs.insert(wid).inserted else { continue }
+                }
+                candidates.append((axWindow, wid))
+            }
+
+            // Probe cached AX handles for SLS-known windows not returned by published AX attributes.
+            var unresolvedForRemote: Set<CGWindowID> = []
+            for record in appSLSRecords where !seenWIDs.contains(record.windowID) {
+                let wid = record.windowID
+                if let cached = cache[wid], cached.pid == target.pid, let cachedAX = cached.axElement {
+                    AXUIElementSetMessagingTimeout(cachedAX, 0.2)
+                    var roleRef: CFTypeRef?
+                    let roleErr = AXUIElementCopyAttributeValue(cachedAX, kAXRoleAttribute as CFString, &roleRef)
+                    if roleErr == .success, (roleRef as? String) == kAXWindowRole {
+                        seenWIDs.insert(wid)
+                        candidates.append((cachedAX, wid))
+                        continue
+                    }
+                }
+
+                let wSpaces = SkyLightBridge.spaceIDs(for: wid) ?? []
+                let onActiveSpace = spaceMeta.map { meta in
+                    wSpaces.contains(where: { meta.activeSpaceIDs.contains($0) })
+                } ?? false
+                let cooldownActive = (nextRetry[wid] ?? .distantPast) > now
+                if !onActiveSpace && !onScreenWindowIDs.contains(wid) && !cooldownActive {
+                    unresolvedForRemote.insert(wid)
+                }
+            }
+
+            if !unresolvedForRemote.isEmpty && SkyLightBridge.hasRemoteAXSupport {
+                let resolved = SkyLightBridge.resolveRemoteAXWindows(
+                    pid: target.pid,
+                    wantedWindowIDs: unresolvedForRemote,
+                    budgetMs: 220
+                )
+                for wid in unresolvedForRemote {
+                    if let remoteAX = resolved[wid] {
+                        seenWIDs.insert(wid)
+                        nextRetry.removeValue(forKey: wid)
+                        candidates.append((remoteAX, wid))
+                    } else {
+                        nextRetry[wid] = now.addingTimeInterval(15.0)
+                    }
+                }
+            }
+
+            // 1. Build AX-verified windows
+            var axVerifiedCountForApp = 0
+            var emittedWIDs: Set<CGWindowID> = []
+
+            for (index, item) in candidates.enumerated() {
+                let axWindow = item.element
+                let wid = item.wid
+                AXUIElementSetMessagingTimeout(axWindow, 0.25)
+
                 let role = AccessibilityBridge.copyStringAttribute(axWindow, kAXRoleAttribute)
-                if role != nil && role != kAXWindowRole {
-                    continue
-                }
+                guard role == kAXWindowRole else { continue }
+
                 let subrole = AccessibilityBridge.copyStringAttribute(axWindow, kAXSubroleAttribute)
-                if let subrole, subrole != kAXStandardWindowSubrole {
+                guard subrole == kAXStandardWindowSubrole else { continue }
+
+                if AccessibilityBridge.copyBoolAttribute(axWindow, kAXMinimizedAttribute) == true {
                     continue
                 }
 
-                let isMinimized = AccessibilityBridge.copyBoolAttribute(axWindow, kAXMinimizedAttribute) ?? false
-                let position = AccessibilityBridge.copyPointAttribute(axWindow, kAXPositionAttribute) ?? .zero
-                let size = AccessibilityBridge.copySizeAttribute(axWindow, kAXSizeAttribute) ?? .zero
+                let position = AccessibilityBridge.copyPointAttribute(axWindow, kAXPositionAttribute)
+                    ?? wid.flatMap { slsByWID[$0]?.bounds.origin }
+                    ?? .zero
+                let size = AccessibilityBridge.copySizeAttribute(axWindow, kAXSizeAttribute)
+                    ?? wid.flatMap { slsByWID[$0]?.bounds.size }
+                    ?? .zero
 
-                if !isMinimized && (size.width < 50 || size.height < 50) {
-                    continue
+                guard size.width >= 100 && size.height >= 100 else { continue }
+
+                let axTitle = (AccessibilityBridge.copyStringAttribute(axWindow, kAXTitleAttribute) ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let slsTitle = wid.flatMap { slsByWID[$0]?.title } ?? ""
+                let scTitle = wid.flatMap { scTitles[$0] } ?? ""
+                let cachedTitle = wid.flatMap { cache[$0]?.title } ?? ""
+
+                let resolvedTitle: String
+                if !axTitle.isEmpty {
+                    resolvedTitle = axTitle
+                } else if !slsTitle.isEmpty {
+                    resolvedTitle = slsTitle
+                } else if !scTitle.isEmpty {
+                    resolvedTitle = scTitle
+                } else if !cachedTitle.isEmpty {
+                    resolvedTitle = cachedTitle
+                } else {
+                    resolvedTitle = ""
                 }
 
-                let rawTitle = AccessibilityBridge.copyStringAttribute(axWindow, kAXTitleAttribute) ?? ""
-                let trimmedTitle = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
                 let rawDocument = AccessibilityBridge.copyStringAttribute(axWindow, kAXDocumentAttribute)
-                let documentPath = normalizeDocumentPath(rawDocument)
+                let documentPath = normalizeDocumentPath(rawDocument) ?? wid.flatMap { cache[$0]?.documentPath }
 
                 let rect = ScreenRect(
                     x: Double(position.x),
@@ -245,58 +387,56 @@ final class WindowMonitor: ObservableObject {
                     height: Double(size.height)
                 )
 
-                var wid = AccessibilityBridge.windowID(for: axWindow)
-                if wid == nil {
-                    wid = fallbackCGWindowID(
-                        title: rawTitle,
-                        rect: rect,
-                        candidates: cgCandidates
-                    )
-                }
-
-                let isFocused: Bool
-                if let focusedWindow {
-                    isFocused = CFEqual(axWindow, focusedWindow)
-                } else {
-                    isFocused = false
-                }
-
                 var isOnCurrentSpace = true
+                var resolvedSpaceID: UInt64? = spaceMeta?.activeSpaceIDs.first
                 var spaceLabel: String? = nil
 
                 if let wid {
-                    axSeenWindowIDs.insert(wid)
+                    validIDs.insert(wid)
+                    emittedWIDs.insert(wid)
                     nextCache[wid] = CachedWindowInfo(
-                        title: trimmedTitle,
+                        pid: target.pid,
+                        title: resolvedTitle,
                         documentPath: documentPath,
-                        hasKnownTitle: !trimmedTitle.isEmpty,
+                        hasKnownTitle: !resolvedTitle.isEmpty,
                         axElement: axWindow
                     )
 
-                    if !isMinimized, let meta = spaceMeta,
+                    if let meta = spaceMeta,
                        let wSpaces = SkyLightBridge.spaceIDs(for: wid), !wSpaces.isEmpty {
-                        let onActive = wSpaces.contains(where: { meta.activeSpaceIDs.contains($0) })
-                        if !onActive {
+                        if let activeMatch = wSpaces.first(where: { meta.activeSpaceIDs.contains($0) }) {
+                            isOnCurrentSpace = true
+                            resolvedSpaceID = activeMatch
+                        } else {
                             isOnCurrentSpace = false
+                            resolvedSpaceID = wSpaces.first
                             spaceLabel = resolveSpaceLabel(spaceIDs: wSpaces, meta: meta)
                         }
                     }
+                }
+
+                let isFocused: Bool
+                if isOnCurrentSpace, let focusedWindow {
+                    isFocused = CFEqual(axWindow, focusedWindow)
+                } else {
+                    isFocused = false
                 }
 
                 let stableID: String
                 if let wid {
                     stableID = "\(target.pid)-\(wid)"
                 } else {
-                    let norm = WindowSignature.normalizeTitle(rawTitle).lowercased()
+                    let norm = WindowSignature.normalizeTitle(resolvedTitle).lowercased()
                     stableID = "\(target.pid)-idx-\(index)-\(norm)"
                 }
 
                 let signature = WindowSignature(
                     bundleIdentifier: target.bundleIdentifier,
-                    title: trimmedTitle.isEmpty ? target.appName : trimmedTitle,
+                    title: resolvedTitle.isEmpty ? target.appName : resolvedTitle,
                     documentPath: documentPath
                 )
 
+                axVerifiedCountForApp += 1
                 collected.append(
                     LiveWindow(
                         id: stableID,
@@ -304,125 +444,188 @@ final class WindowMonitor: ObservableObject {
                         cgWindowID: wid,
                         appName: target.appName,
                         bundleIdentifier: target.bundleIdentifier,
-                        title: trimmedTitle,
+                        title: resolvedTitle,
                         documentPath: documentPath,
                         frame: rect,
-                        isMinimized: isMinimized,
                         isAppHidden: target.isHidden,
                         isFocused: isFocused,
                         isOnCurrentSpace: isOnCurrentSpace,
+                        spaceID: resolvedSpaceID,
                         spaceLabel: spaceLabel,
-                        hasKnownTitle: !trimmedTitle.isEmpty,
+                        hasKnownTitle: !resolvedTitle.isEmpty,
                         signature: signature,
                         axElement: axWindow
                     )
                 )
             }
+
+            // 2. Fallback for SLS-managed off-Space windows whose AX handle is not yet resolvable
+            for record in appSLSRecords where !emittedWIDs.contains(record.windowID) && !seenWIDs.contains(record.windowID) {
+                let wid = record.windowID
+                if onScreenWindowIDs.contains(wid) {
+                    continue
+                }
+                let wSpaces = SkyLightBridge.spaceIDs(for: wid) ?? []
+                if let meta = spaceMeta, !wSpaces.isEmpty,
+                   wSpaces.contains(where: { meta.activeSpaceIDs.contains($0) }) {
+                    continue
+                }
+
+                let cached = cache[wid]
+                let scTitle = (scTitles[wid] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let resolvedTitle: String
+                if !record.title.isEmpty {
+                    resolvedTitle = record.title
+                } else if !scTitle.isEmpty {
+                    resolvedTitle = scTitle
+                } else if let cached, cached.hasKnownTitle, !cached.title.isEmpty {
+                    resolvedTitle = cached.title
+                } else {
+                    resolvedTitle = ""
+                }
+
+                if target.bundleIdentifier == "com.apple.finder" && resolvedTitle.isEmpty {
+                    continue
+                }
+                // Guard against Safari tab-group / fullscreen ghost backing windows without AX backing.
+                if target.bundleIdentifier == "com.apple.Safari" && resolvedTitle.isEmpty && axVerifiedCountForApp > 0 {
+                    continue
+                }
+
+                let hasKnownTitle = !resolvedTitle.isEmpty
+                let documentPath = cached?.documentPath
+                let spaceLabel = resolveSpaceLabel(spaceIDs: wSpaces, meta: spaceMeta)
+                let offSpaceID = wSpaces.first(where: { !(spaceMeta?.activeSpaceIDs.contains($0) ?? false) }) ?? wSpaces.first
+
+                nextCache[wid] = CachedWindowInfo(
+                    pid: target.pid,
+                    title: resolvedTitle,
+                    documentPath: documentPath,
+                    hasKnownTitle: hasKnownTitle,
+                    axElement: nil
+                )
+
+                let rect = ScreenRect(
+                    x: Double(record.bounds.origin.x),
+                    y: Double(record.bounds.origin.y),
+                    width: Double(record.bounds.size.width),
+                    height: Double(record.bounds.size.height)
+                )
+
+                let signature = WindowSignature(
+                    bundleIdentifier: target.bundleIdentifier,
+                    title: hasKnownTitle ? resolvedTitle : target.appName,
+                    documentPath: documentPath
+                )
+
+                collected.append(
+                    LiveWindow(
+                        id: "\(target.pid)-\(wid)",
+                        pid: target.pid,
+                        cgWindowID: wid,
+                        appName: target.appName,
+                        bundleIdentifier: target.bundleIdentifier,
+                        title: resolvedTitle,
+                        documentPath: documentPath,
+                        frame: rect,
+                        isAppHidden: target.isHidden,
+                        isFocused: false,
+                        isOnCurrentSpace: false,
+                        spaceID: offSpaceID,
+                        spaceLabel: spaceLabel,
+                        hasKnownTitle: hasKnownTitle,
+                        signature: signature,
+                        axElement: nil
+                    )
+                )
+            }
         }
 
-        // 2. CoreGraphics scan to include windows living on other Desktops & Full-Screen Spaces
-        var liveCGWindowIDs: Set<CGWindowID> = []
-        for entry in allCGEntries {
-            liveCGWindowIDs.insert(entry.windowID)
-
-            if axSeenWindowIDs.contains(entry.windowID) {
-                continue
-            }
-            guard let target = targetsByPID[entry.pid],
-                  entry.layer == 0,
-                  entry.alpha > 0.01 else {
-                continue
-            }
-
-            let cached = cache[entry.windowID]
-            let entryTitle = entry.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            let scTitle = (scTitles[entry.windowID] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let wSpaces = SkyLightBridge.hasSpaceQuerySupport ? (SkyLightBridge.spaceIDs(for: entry.windowID) ?? []) : []
-
-            if cached == nil {
-                // Skip windows currently on screen that AX explicitly filtered out (e.g. non-standard dialogs/toolbars).
+        // 3. Degraded CGWindowList fallback only when SkyLight managed window query symbols are unavailable.
+        if !hasManagedQuery {
+            var seenInCollected = Set(collected.compactMap(\.cgWindowID))
+            for entry in allCGEntries {
+                validIDs.insert(entry.windowID)
+                guard !seenInCollected.contains(entry.windowID),
+                      let target = targetsByPID[entry.pid],
+                      entry.layer == 0,
+                      entry.alpha > 0.01,
+                      entry.bounds.width >= 120,
+                      entry.bounds.height >= 100 else {
+                    continue
+                }
                 if onScreenWindowIDs.contains(entry.windowID) {
                     continue
                 }
-                if entry.bounds.width < 120 || entry.bounds.height < 100 {
-                    continue
-                }
+                let wSpaces = SkyLightBridge.hasSpaceQuerySupport ? (SkyLightBridge.spaceIDs(for: entry.windowID) ?? []) : []
                 if SkyLightBridge.hasSpaceQuerySupport {
-                    if wSpaces.isEmpty {
-                        continue
-                    }
+                    if wSpaces.isEmpty { continue }
                     if let meta = spaceMeta, wSpaces.contains(where: { meta.activeSpaceIDs.contains($0) }) {
                         continue
                     }
                 }
-                let preliminaryTitle = !entryTitle.isEmpty ? entryTitle : scTitle
-                if target.bundleIdentifier == "com.apple.finder" && preliminaryTitle.isEmpty {
+                let entryTitle = entry.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                let scTitle = (scTitles[entry.windowID] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let cached = cache[entry.windowID]
+                let resolvedTitle = !entryTitle.isEmpty
+                    ? entryTitle
+                    : (!scTitle.isEmpty ? scTitle : (cached?.title ?? ""))
+                if target.bundleIdentifier == "com.apple.finder" && resolvedTitle.isEmpty {
                     continue
                 }
-            }
-
-            let resolvedTitle: String
-            if !entryTitle.isEmpty {
-                resolvedTitle = entryTitle
-            } else if !scTitle.isEmpty {
-                resolvedTitle = scTitle
-            } else if let cached, cached.hasKnownTitle, !cached.title.isEmpty {
-                resolvedTitle = cached.title
-            } else {
-                resolvedTitle = ""
-            }
-
-            let hasKnownTitle = !resolvedTitle.isEmpty
-            let documentPath = cached?.documentPath
-            let spaceLabel = resolveSpaceLabel(spaceIDs: wSpaces, meta: spaceMeta)
-
-            nextCache[entry.windowID] = CachedWindowInfo(
-                title: resolvedTitle,
-                documentPath: documentPath,
-                hasKnownTitle: hasKnownTitle,
-                axElement: cached?.axElement
-            )
-
-            let rect = ScreenRect(
-                x: Double(entry.bounds.origin.x),
-                y: Double(entry.bounds.origin.y),
-                width: Double(entry.bounds.size.width),
-                height: Double(entry.bounds.size.height)
-            )
-
-            let signature = WindowSignature(
-                bundleIdentifier: target.bundleIdentifier,
-                title: hasKnownTitle ? resolvedTitle : target.appName,
-                documentPath: documentPath
-            )
-
-            collected.append(
-                LiveWindow(
-                    id: "\(target.pid)-\(entry.windowID)",
+                if target.bundleIdentifier == "com.apple.Safari" && resolvedTitle.isEmpty {
+                    continue
+                }
+                seenInCollected.insert(entry.windowID)
+                let hasKnownTitle = !resolvedTitle.isEmpty
+                let spaceLabel = resolveSpaceLabel(spaceIDs: wSpaces, meta: spaceMeta)
+                let offSpaceID = wSpaces.first(where: { !(spaceMeta?.activeSpaceIDs.contains($0) ?? false) }) ?? wSpaces.first
+                nextCache[entry.windowID] = CachedWindowInfo(
                     pid: target.pid,
-                    cgWindowID: entry.windowID,
-                    appName: target.appName,
-                    bundleIdentifier: target.bundleIdentifier,
                     title: resolvedTitle,
-                    documentPath: documentPath,
-                    frame: rect,
-                    isMinimized: false,
-                    isAppHidden: target.isHidden,
-                    isFocused: false,
-                    isOnCurrentSpace: false,
-                    spaceLabel: spaceLabel,
+                    documentPath: cached?.documentPath,
                     hasKnownTitle: hasKnownTitle,
-                    signature: signature,
                     axElement: cached?.axElement
                 )
-            )
+                let rect = ScreenRect(
+                    x: Double(entry.bounds.origin.x),
+                    y: Double(entry.bounds.origin.y),
+                    width: Double(entry.bounds.size.width),
+                    height: Double(entry.bounds.size.height)
+                )
+                let signature = WindowSignature(
+                    bundleIdentifier: target.bundleIdentifier,
+                    title: hasKnownTitle ? resolvedTitle : target.appName,
+                    documentPath: cached?.documentPath
+                )
+                collected.append(
+                    LiveWindow(
+                        id: "\(target.pid)-\(entry.windowID)",
+                        pid: target.pid,
+                        cgWindowID: entry.windowID,
+                        appName: target.appName,
+                        bundleIdentifier: target.bundleIdentifier,
+                        title: resolvedTitle,
+                        documentPath: cached?.documentPath,
+                        frame: rect,
+                        isAppHidden: target.isHidden,
+                        isFocused: false,
+                        isOnCurrentSpace: false,
+                        spaceID: offSpaceID,
+                        spaceLabel: spaceLabel,
+                        hasKnownTitle: hasKnownTitle,
+                        signature: signature,
+                        axElement: cached?.axElement
+                    )
+                )
+            }
         }
 
-        // 3. Prune closed windows from cache
-        let validIDs = liveCGWindowIDs.union(axSeenWindowIDs)
+        // 4. Prune closed windows from cache and remote-token cooldown map
         let prunedCache = nextCache.filter { validIDs.contains($0.key) }
+        let prunedRetry = nextRetry.filter { validIDs.contains($0.key) && $0.value > now }
 
-        // 4. Deterministic sorting prevents rows jumping when switching focus between windows
+        // 5. Deterministic sorting prevents rows jumping when switching focus between windows
         let sorted = collected.sorted { lhs, rhs in
             let appCmp = lhs.appName.localizedCaseInsensitiveCompare(rhs.appName)
             if appCmp != .orderedSame {
@@ -435,7 +638,7 @@ final class WindowMonitor: ObservableObject {
             return lhs.id < rhs.id
         }
 
-        return (sorted, prunedCache)
+        return (sorted, prunedCache, prunedRetry)
     }
 
     nonisolated private static func resolveSpaceLabel(spaceIDs: [UInt64], meta: SpaceMetadata?) -> String {

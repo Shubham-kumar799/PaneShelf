@@ -6,6 +6,9 @@ struct WindowRowView: View {
     let window: LiveWindow
     let appIcon: NSImage
     let thumbnail: NSImage?
+    let displayName: String
+    let displaySubtitle: String?
+    let hasCustomName: Bool
     let isSelected: Bool
     let accentColor: Color
     let density: RowDensity
@@ -13,15 +16,14 @@ struct WindowRowView: View {
     let currentShelfID: UUID?
 
     let onFocus: () -> Void
-    let onToggleMinimized: () -> Void
+    let onRename: () -> Void
+    let onResetName: () -> Void
     let onClose: () -> Void
-    let onTile: (TilePosition) -> Void
     let onAssignShelf: (UUID) -> Void
     let onRemoveFromShelf: () -> Void
-    let onPopoverVisibilityChanged: (Bool) -> Void
+    let onCreateShelf: () -> Void
 
     @State private var isHovering = false
-    @State private var showingTilePopover = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -36,24 +38,19 @@ struct WindowRowView: View {
                         .resizable()
                         .interpolation(.high)
                         .frame(width: density.iconSize, height: density.iconSize)
-                        .opacity(window.isEffectivelyHidden ? 0.5 : 1.0)
 
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(window.displayTitle)
+                        Text(displayName)
                             .font(.system(size: 12, weight: window.isFocused ? .semibold : .regular))
                             .lineLimit(1)
                             .truncationMode(.tail)
-                            .foregroundStyle(window.isEffectivelyHidden ? .secondary : .primary)
+                            .foregroundStyle(.primary)
 
-                        if let subtitle = window.subtitle {
+                        if let subtitle = displaySubtitle {
                             Text(subtitle)
                                 .font(.system(size: 10))
                                 .lineLimit(1)
                                 .truncationMode(.middle)
-                                .foregroundStyle(.tertiary)
-                        } else if window.isEffectivelyHidden {
-                            Text(window.isAppHidden ? "App Hidden" : "Minimized")
-                                .font(.system(size: 10))
                                 .foregroundStyle(.tertiary)
                         } else if !window.isOnCurrentSpace && !window.hasKnownTitle {
                             Text("Other Space · Click to switch")
@@ -70,7 +67,7 @@ struct WindowRowView: View {
                     onFocus()
                 }
 
-                if !window.isOnCurrentSpace && !isHovering && !showingTilePopover {
+                if !window.isOnCurrentSpace && !isHovering {
                     Text(window.spaceLabel ?? "Other Space")
                         .font(.system(size: 9.5, weight: .medium))
                         .foregroundStyle(.secondary)
@@ -83,12 +80,30 @@ struct WindowRowView: View {
                         )
                 }
 
-                if isHovering || showingTilePopover {
+                if isHovering {
                     HStack(spacing: 2) {
-                        Button {
-                            showingTilePopover.toggle()
+                        Menu {
+                            shelfMenuItems
                         } label: {
-                            Image(systemName: "rectangle.split.2x2")
+                            Image(systemName: "tray.and.arrow.down")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 20, height: 20)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                        .fill(Color.primary.opacity(0.08))
+                                )
+                                .contentShape(Rectangle())
+                        }
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
+                        .fixedSize()
+                        .help("Move to Shelf")
+
+                        Button {
+                            onRename()
+                        } label: {
+                            Image(systemName: "pencil")
                                 .font(.system(size: 10.5, weight: .medium))
                                 .foregroundStyle(.secondary)
                                 .frame(width: 20, height: 20)
@@ -99,29 +114,7 @@ struct WindowRowView: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .help("Tile Window")
-                        .popover(isPresented: $showingTilePopover, arrowEdge: .trailing) {
-                            TilePopoverView(accentColor: accentColor) { position in
-                                showingTilePopover = false
-                                onTile(position)
-                            }
-                        }
-
-                        Button {
-                            onToggleMinimized()
-                        } label: {
-                            Image(systemName: window.isEffectivelyHidden ? "arrow.up.left.and.arrow.down.right" : "minus")
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 20, height: 20)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                        .fill(Color.primary.opacity(0.08))
-                                )
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .help(window.isEffectivelyHidden ? "Restore Window" : "Minimize Window")
+                        .help("Rename Window")
                     }
                 }
             }
@@ -137,7 +130,6 @@ struct WindowRowView: View {
                             .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
                     )
                     .padding(.leading, 13)
-                    .opacity(window.isEffectivelyHidden ? 0.45 : 1.0)
                     .onTapGesture {
                         onFocus()
                     }
@@ -147,56 +139,21 @@ struct WindowRowView: View {
         .padding(.vertical, density.verticalPadding)
         .background(rowBackground)
         .contentShape(Rectangle())
-        .opacity(window.isEffectivelyHidden ? 0.72 : 1.0)
         .onHover { hovering in
             isHovering = hovering
-        }
-        .onChange(of: showingTilePopover) { _, open in
-            onPopoverVisibilityChanged(open)
-        }
-        .onDisappear {
-            if showingTilePopover {
-                onPopoverVisibilityChanged(false)
-            }
         }
         .draggable("window:\(window.id)")
         .contextMenu {
             Button("Focus Window") { onFocus() }
-            Button(window.isEffectivelyHidden ? "Restore Window" : "Minimize Window") {
-                onToggleMinimized()
+            Button("Rename Window…") { onRename() }
+            if hasCustomName {
+                Button("Reset Custom Name") { onResetName() }
             }
 
             Divider()
 
-            Menu("Tile") {
-                ForEach(TilePosition.allCases) { position in
-                    Button {
-                        onTile(position)
-                    } label: {
-                        Label(position.displayName, systemImage: position.symbolName)
-                    }
-                }
-            }
-
             Menu("Move to Shelf") {
-                ForEach(shelves) { shelf in
-                    Button {
-                        onAssignShelf(shelf.id)
-                    } label: {
-                        HStack {
-                            Text(shelf.name)
-                            if currentShelfID == shelf.id {
-                                Image(systemName: "checkmark")
-                            }
-                        }
-                    }
-                }
-                if currentShelfID != nil {
-                    Divider()
-                    Button("Remove from Shelf") {
-                        onRemoveFromShelf()
-                    }
-                }
+                shelfMenuItems
             }
 
             Divider()
@@ -204,6 +161,32 @@ struct WindowRowView: View {
             Button("Close Window", role: .destructive) {
                 onClose()
             }
+        }
+    }
+
+    @ViewBuilder
+    private var shelfMenuItems: some View {
+        ForEach(shelves) { shelf in
+            Button {
+                onAssignShelf(shelf.id)
+            } label: {
+                Label(
+                    shelf.name,
+                    systemImage: currentShelfID == shelf.id ? "checkmark.circle.fill" : shelf.iconName
+                )
+            }
+        }
+        if currentShelfID != nil {
+            Divider()
+            Button("Remove from Shelf") {
+                onRemoveFromShelf()
+            }
+        }
+        Divider()
+        Button {
+            onCreateShelf()
+        } label: {
+            Label("New Shelf…", systemImage: "plus")
         }
     }
 

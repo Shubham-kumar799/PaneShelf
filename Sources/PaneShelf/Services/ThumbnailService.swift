@@ -36,7 +36,7 @@ final class ThumbnailService: ObservableObject {
         guard !isCapturing else { return }
         guard Date().timeIntervalSince(lastCaptureTime) >= 2.0 else { return }
 
-        let targetIDs = Set(windows.filter { !$0.isEffectivelyHidden }.compactMap(\.cgWindowID))
+        let targetIDs = Set(windows.filter { !$0.isAppHidden }.compactMap(\.cgWindowID))
         guard !targetIDs.isEmpty else {
             thumbnails.removeAll()
             return
