@@ -56,6 +56,7 @@ struct SidebarRootView: View {
                 footerBar
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .overlay(alignment: edgeBorderAlignment) {
             Rectangle()
                 .fill(Color.primary.opacity(0.12))

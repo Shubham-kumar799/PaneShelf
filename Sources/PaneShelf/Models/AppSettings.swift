@@ -18,6 +18,7 @@ final class AppSettings: ObservableObject {
         static let accentPresetID = "accentPresetID"
         static let rowDensity = "rowDensity"
         static let showThumbnails = "showThumbnails"
+        static let showAllSpaces = "showAllSpaces"
         static let showMinimizedWindows = "showMinimizedWindows"
         static let collapseMinimizesWindows = "collapseMinimizesWindows"
         static let enableTilingHotkeys = "enableTilingHotkeys"
@@ -89,6 +90,10 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(showThumbnails, forKey: Keys.showThumbnails) }
     }
 
+    @Published var showAllSpaces: Bool {
+        didSet { defaults.set(showAllSpaces, forKey: Keys.showAllSpaces) }
+    }
+
     @Published var showMinimizedWindows: Bool {
         didSet { defaults.set(showMinimizedWindows, forKey: Keys.showMinimizedWindows) }
     }
@@ -133,6 +138,7 @@ final class AppSettings: ObservableObject {
         self.accentPresetID = defaults.string(forKey: Keys.accentPresetID) ?? AccentPreset.all[0].id
         self.rowDensity = RowDensity(rawValue: defaults.string(forKey: Keys.rowDensity) ?? "") ?? .comfortable
         self.showThumbnails = defaults.object(forKey: Keys.showThumbnails) as? Bool ?? false
+        self.showAllSpaces = defaults.object(forKey: Keys.showAllSpaces) as? Bool ?? true
         self.showMinimizedWindows = defaults.object(forKey: Keys.showMinimizedWindows) as? Bool ?? true
         self.collapseMinimizesWindows = defaults.object(forKey: Keys.collapseMinimizesWindows) as? Bool ?? false
         self.enableTilingHotkeys = defaults.object(forKey: Keys.enableTilingHotkeys) as? Bool ?? true

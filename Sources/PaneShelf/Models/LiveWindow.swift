@@ -14,8 +14,11 @@ struct LiveWindow: Identifiable, Equatable {
     let isMinimized: Bool
     let isAppHidden: Bool
     let isFocused: Bool
+    let isOnCurrentSpace: Bool
+    let spaceLabel: String?
+    let hasKnownTitle: Bool
     let signature: WindowSignature
-    let axElement: AXUIElement
+    let axElement: AXUIElement?
 
     var displayTitle: String {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -45,6 +48,9 @@ struct LiveWindow: Identifiable, Equatable {
         lhs.isMinimized == rhs.isMinimized &&
         lhs.isAppHidden == rhs.isAppHidden &&
         lhs.isFocused == rhs.isFocused &&
+        lhs.isOnCurrentSpace == rhs.isOnCurrentSpace &&
+        lhs.spaceLabel == rhs.spaceLabel &&
+        lhs.hasKnownTitle == rhs.hasKnownTitle &&
         lhs.signature == rhs.signature
     }
 }

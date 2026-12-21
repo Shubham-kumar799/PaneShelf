@@ -7,6 +7,9 @@ import SwiftUI
 final class NonActivatingSidebarPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        frameRect
+    }
 }
 
 final class EdgeTriggerView: NSView {
@@ -14,6 +17,7 @@ final class EdgeTriggerView: NSView {
     var onMouseEntered: (@MainActor () -> Void)?
     var onClicked: (@MainActor () -> Void)?
     private var trackingArea: NSTrackingArea?
+    private var isHovering = false
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -43,7 +47,8 @@ final class EdgeTriggerView: NSView {
         let pillRect = NSRect(x: pillX, y: pillY, width: pillWidth, height: pillHeight)
         let pillPath = NSBezierPath(roundedRect: pillRect, xRadius: 1.5, yRadius: 1.5)
 
-        NSColor.white.withAlphaComponent(0.32).setFill()
+        let whiteAlpha: CGFloat = isHovering ? 0.58 : 0.34
+        NSColor.white.withAlphaComponent(whiteAlpha).setFill()
         pillPath.fill()
         NSColor.black.withAlphaComponent(0.25).setStroke()
         pillPath.lineWidth = 0.5
@@ -52,7 +57,15 @@ final class EdgeTriggerView: NSView {
 
     override func mouseEntered(with event: NSEvent) {
         super.mouseEntered(with: event)
+        isHovering = true
+        needsDisplay = true
         onMouseEntered?()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        isHovering = false
+        needsDisplay = true
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -123,9 +136,9 @@ final class SidebarPanelController {
         self.viewModel.sidebarScreenProvider = { [weak self] in
             self?.activeScreen
         }
-        self.viewModel.onRequestHideSidebar = { [weak self] in
+        self.viewModel.onRequestHideSidebar = { [weak self] force in
             guard let self else { return }
-            if self.settings.presentationMode == .autoHide {
+            if force || self.settings.presentationMode == .autoHide {
                 self.hideSidebar(animated: true)
             }
         }
@@ -326,12 +339,14 @@ final class SidebarPanelController {
         if !isSidebarVisible {
             panel.setFrame(animated ? startFrame : targetFrame, display: true)
         }
+        panel.contentView?.frame = NSRect(origin: .zero, size: targetFrame.size)
         panel.orderFrontRegardless()
         if makeKey {
             panel.makeKey()
         }
         isSidebarVisible = true
         autoHideTimer?.invalidate()
+        hideEdgeTriggers()
 
         if animated {
             NSAnimationContext.runAnimationGroup { context in
@@ -341,10 +356,6 @@ final class SidebarPanelController {
             }
         } else {
             panel.setFrame(targetFrame, display: true)
-        }
-
-        if settings.presentationMode == .autoHide {
-            rebuildEdgeTriggers()
         }
     }
 
@@ -364,17 +375,13 @@ final class SidebarPanelController {
                 Task { @MainActor in
                     guard let self, !self.isSidebarVisible else { return }
                     panel.orderOut(nil)
-                    if self.settings.presentationMode == .autoHide {
-                        self.rebuildEdgeTriggers()
-                    }
+                    self.rebuildEdgeTriggers()
                 }
             })
         } else {
             panel.setFrame(targetFrame, display: false)
             panel.orderOut(nil)
-            if settings.presentationMode == .autoHide {
-                rebuildEdgeTriggers()
-            }
+            rebuildEdgeTriggers()
         }
     }
 
@@ -382,6 +389,7 @@ final class SidebarPanelController {
         currentScreen = ScreenGeometryBridge.targetScreen(for: settings.displayTargeting)
         let frame = panelFrame(on: currentScreen, visible: isSidebarVisible)
         if let panel = sidebarPanel {
+            panel.contentView?.frame = NSRect(origin: .zero, size: frame.size)
             if animated {
                 NSAnimationContext.runAnimationGroup { context in
                     context.duration = 0.18
@@ -391,7 +399,7 @@ final class SidebarPanelController {
                 panel.setFrame(frame, display: true)
             }
         }
-        if settings.presentationMode == .autoHide {
+        if !isSidebarVisible {
             rebuildEdgeTriggers()
         } else {
             hideEdgeTriggers()
@@ -410,7 +418,7 @@ final class SidebarPanelController {
         }
         edgeTriggerPanels.removeAll()
 
-        guard settings.presentationMode == .autoHide else { return }
+        guard settings.presentationMode == .autoHide || !isSidebarVisible else { return }
 
         let targetScreens: [NSScreen]
         switch settings.displayTargeting {
@@ -446,7 +454,7 @@ final class SidebarPanelController {
                 self?.handleEdgeHover(on: screen)
             }
             triggerView.onClicked = { [weak self, weak screen] in
-                self?.handleEdgeHover(on: screen)
+                self?.showSidebar(animated: true, makeKey: false, on: screen)
             }
             trigger.contentView = triggerView
             trigger.orderFrontRegardless()
@@ -457,17 +465,20 @@ final class SidebarPanelController {
     // MARK: - Geometry Helpers
 
     private func panelFrame(on screen: NSScreen?, visible: Bool) -> NSRect {
-        let base = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let full = screen?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let visibleRect = screen?.visibleFrame ?? full
         let width = CGFloat(settings.sidebarWidth)
-        let height = base.height
+        let topY = visibleRect.maxY
+        let bottomY = full.minY
+        let height = max(200, topY - bottomY)
         let x: CGFloat
         switch settings.sidebarEdge {
         case .left:
-            x = visible ? base.minX : base.minX - width - 8
+            x = visible ? full.minX : full.minX - width - 8
         case .right:
-            x = visible ? base.maxX - width : base.maxX + 8
+            x = visible ? full.maxX - width : full.maxX + 8
         }
-        return NSRect(x: x, y: base.minY, width: width, height: height)
+        return NSRect(x: x, y: bottomY, width: width, height: height)
     }
 
     private func edgeTriggerFrame(on screen: NSScreen?) -> NSRect {
@@ -535,10 +546,10 @@ final class SidebarPanelController {
     }
 
     private func handleActiveSpaceChanged() {
+        repositionPanels(animated: false)
         if isSidebarVisible {
             sidebarPanel?.orderFrontRegardless()
-        }
-        if settings.presentationMode == .autoHide {
+        } else {
             for trigger in edgeTriggerPanels {
                 trigger.orderFrontRegardless()
             }

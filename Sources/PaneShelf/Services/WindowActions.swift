@@ -11,21 +11,33 @@ enum WindowActions {
         if window.isAppHidden {
             app?.unhide()
         }
-        if window.isMinimized {
-            AccessibilityBridge.setBoolAttribute(window.axElement, kAXMinimizedAttribute, value: false)
+        if window.isMinimized, let axElement = window.axElement {
+            AccessibilityBridge.setBoolAttribute(axElement, kAXMinimizedAttribute, value: false)
         }
-        AccessibilityBridge.setBoolAttribute(appElement, kAXFrontmostAttribute, value: true)
-        AccessibilityBridge.performAction(window.axElement, kAXRaiseAction)
-        AccessibilityBridge.setBoolAttribute(window.axElement, kAXMainAttribute, value: true)
-        AccessibilityBridge.setBoolAttribute(window.axElement, kAXFocusedAttribute, value: true)
-        _ = app?.activate()
+
+        var skyLightFocused = false
+        if let wid = window.cgWindowID {
+            skyLightFocused = SkyLightBridge.focusWindow(pid: window.pid, windowID: wid)
+        }
+
+        if let axElement = window.axElement {
+            AccessibilityBridge.setBoolAttribute(appElement, kAXFrontmostAttribute, value: true)
+            AccessibilityBridge.performAction(axElement, kAXRaiseAction)
+            AccessibilityBridge.setBoolAttribute(axElement, kAXMainAttribute, value: true)
+            AccessibilityBridge.setBoolAttribute(axElement, kAXFocusedAttribute, value: true)
+        }
+
+        if !skyLightFocused {
+            _ = app?.activate()
+        }
     }
 
     static func setMinimized(_ window: LiveWindow, minimized: Bool) {
+        guard let axElement = window.axElement else { return }
         if !minimized && window.isAppHidden {
             NSRunningApplication(processIdentifier: window.pid)?.unhide()
         }
-        AccessibilityBridge.setBoolAttribute(window.axElement, kAXMinimizedAttribute, value: minimized)
+        AccessibilityBridge.setBoolAttribute(axElement, kAXMinimizedAttribute, value: minimized)
     }
 
     static func toggleMinimized(_ window: LiveWindow) {
@@ -37,10 +49,11 @@ enum WindowActions {
     }
 
     static func close(_ window: LiveWindow) {
-        guard let closeButton = AccessibilityBridge.copyElementAttribute(
-            window.axElement,
-            kAXCloseButtonAttribute
-        ) else {
+        guard let axElement = window.axElement,
+              let closeButton = AccessibilityBridge.copyElementAttribute(
+                  axElement,
+                  kAXCloseButtonAttribute
+              ) else {
             return
         }
         AccessibilityBridge.performAction(closeButton, kAXPressAction)
@@ -60,13 +73,16 @@ enum WindowActions {
             if window.isMinimized {
                 setMinimized(window, minimized: false)
             }
-            AccessibilityBridge.performAction(window.axElement, kAXRaiseAction)
+            if let axElement = window.axElement {
+                AccessibilityBridge.performAction(axElement, kAXRaiseAction)
+            }
         }
     }
 
     /// Applies an Accessibility frame using a 3-step position -> size -> position update
     /// while temporarily disabling AXEnhancedUserInterface for reliable cross-monitor resizing.
     static func setFrame(_ window: LiveWindow, axRect: ScreenRect) {
+        guard let axElement = window.axElement else { return }
         let appElement = AXUIElementCreateApplication(window.pid)
         AXUIElementSetMessagingTimeout(appElement, 0.5)
         let enhancedAttr = "AXEnhancedUserInterface"
@@ -85,15 +101,15 @@ enum WindowActions {
             NSRunningApplication(processIdentifier: window.pid)?.unhide()
         }
         if window.isMinimized {
-            AccessibilityBridge.setBoolAttribute(window.axElement, kAXMinimizedAttribute, value: false)
+            AccessibilityBridge.setBoolAttribute(axElement, kAXMinimizedAttribute, value: false)
         }
 
         let targetOrigin = ScreenGeometryBridge.toCGPoint(axRect.origin)
         let targetSize = ScreenGeometryBridge.toCGSize(axRect.size)
 
-        AccessibilityBridge.setPointAttribute(window.axElement, kAXPositionAttribute, value: targetOrigin)
-        AccessibilityBridge.setSizeAttribute(window.axElement, kAXSizeAttribute, value: targetSize)
-        AccessibilityBridge.setPointAttribute(window.axElement, kAXPositionAttribute, value: targetOrigin)
+        AccessibilityBridge.setPointAttribute(axElement, kAXPositionAttribute, value: targetOrigin)
+        AccessibilityBridge.setSizeAttribute(axElement, kAXSizeAttribute, value: targetSize)
+        AccessibilityBridge.setPointAttribute(axElement, kAXPositionAttribute, value: targetOrigin)
     }
 
     static func tile(

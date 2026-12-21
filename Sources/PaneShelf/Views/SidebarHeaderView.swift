@@ -10,10 +10,14 @@ struct SidebarHeaderView: View {
         VStack(spacing: 10) {
             // Top bar: brand + quick actions
             HStack(spacing: 6) {
-                HStack(spacing: 6) {
-                    Image(systemName: "sidebar.left")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(settings.accentColor)
+                HStack(spacing: 4) {
+                    HeaderIconButton(
+                        systemName: settings.sidebarEdge == .left ? "sidebar.left" : "sidebar.right",
+                        helpText: "Hide Sidebar (⌥S)",
+                        tint: settings.accentColor
+                    ) {
+                        viewModel.requestHideSidebar()
+                    }
                     Text("PaneShelf")
                         .font(.system(size: 13, weight: .semibold))
                     Text("\(viewModel.totalOpenWindowCount)")

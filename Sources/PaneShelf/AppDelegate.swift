@@ -113,6 +113,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         pinItem.target = self
         menu.addItem(pinItem)
 
+        let allSpacesItem = NSMenuItem(title: "Show All Spaces", action: #selector(toggleShowAllSpacesAction), keyEquivalent: "")
+        allSpacesItem.state = settings.showAllSpaces ? .on : .off
+        allSpacesItem.target = self
+        menu.addItem(allSpacesItem)
+
         let refreshItem = NSMenuItem(title: "Refresh Windows", action: #selector(refreshAction), keyEquivalent: "r")
         refreshItem.target = self
         menu.addItem(refreshItem)
@@ -190,6 +195,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func togglePresentationModeAction() {
         settings.presentationMode = (settings.presentationMode == .lockedVisible) ? .autoHide : .lockedVisible
+    }
+
+    @objc private func toggleShowAllSpacesAction() {
+        settings.showAllSpaces.toggle()
     }
 
     @objc private func refreshAction() {

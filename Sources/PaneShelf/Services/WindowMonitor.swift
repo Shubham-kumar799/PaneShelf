@@ -1,9 +1,10 @@
 import AppKit
 import ApplicationServices
 import PaneShelfCore
+import ScreenCaptureKit
 import UniformTypeIdentifiers
 
-private struct AppScanTarget {
+private struct AppScanTarget: Sendable {
     let pid: pid_t
     let appName: String
     let bundleIdentifier: String
@@ -11,11 +12,20 @@ private struct AppScanTarget {
     let isFrontmost: Bool
 }
 
-private struct CGWindowEntry {
+private struct CGWindowEntry: Sendable {
     let windowID: CGWindowID
     let pid: pid_t
     let title: String
     let bounds: CGRect
+    let layer: Int
+    let alpha: Double
+}
+
+private struct CachedWindowInfo: @unchecked Sendable {
+    let title: String
+    let documentPath: String?
+    let hasKnownTitle: Bool
+    let axElement: AXUIElement?
 }
 
 @MainActor
@@ -27,6 +37,9 @@ final class WindowMonitor: ObservableObject {
     private var refreshTimer: Timer?
     private var workspaceObservers: [NSObjectProtocol] = []
     private var iconCache: [String: NSImage] = [:]
+    private var windowCache: [CGWindowID: CachedWindowInfo] = [:]
+    private var scTitleCache: [CGWindowID: String] = [:]
+    private var lastSCTitleFetch: Date = .distantPast
     private var isScanning = false
     private let ownPID = ProcessInfo.processInfo.processIdentifier
 
@@ -84,6 +97,17 @@ final class WindowMonitor: ObservableObject {
             }
             return
         }
+
+        // Only query ScreenCaptureKit titles if permission is already granted (never prompt).
+        if CGPreflightScreenCaptureAccess() && Date().timeIntervalSince(lastSCTitleFetch) >= 3.0 {
+            lastSCTitleFetch = Date()
+            Task { [weak self] in
+                let titles = await Self.fetchScreenCaptureTitles()
+                guard let self, !titles.isEmpty else { return }
+                self.scTitleCache = titles
+            }
+        }
+
         guard !isScanning else { return }
         isScanning = true
 
@@ -105,12 +129,20 @@ final class WindowMonitor: ObservableObject {
             )
         }
 
+        let cacheSnapshot = windowCache
+        let scTitlesSnapshot = scTitleCache
+
         scanQueue.async { [weak self] in
-            let scanned = Self.scanWindows(targets: targets)
+            let (scanned, updatedCache) = Self.scanWindows(
+                targets: targets,
+                cache: cacheSnapshot,
+                scTitles: scTitlesSnapshot
+            )
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     self.isScanning = false
+                    self.windowCache = updatedCache
                     if self.windows != scanned {
                         self.windows = scanned
                     }
@@ -140,10 +172,38 @@ final class WindowMonitor: ObservableObject {
         }
     }
 
-    nonisolated private static func scanWindows(targets: [AppScanTarget]) -> [LiveWindow] {
-        let cgEntriesByPID = loadCGWindowEntriesByPID()
-        var collected: [LiveWindow] = []
+    nonisolated private static func fetchScreenCaptureTitles() async -> [CGWindowID: String] {
+        do {
+            let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
+            var result: [CGWindowID: String] = [:]
+            for window in content.windows {
+                let title = (window.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !title.isEmpty {
+                    result[window.windowID] = title
+                }
+            }
+            return result
+        } catch {
+            return [:]
+        }
+    }
 
+    nonisolated private static func scanWindows(
+        targets: [AppScanTarget],
+        cache: [CGWindowID: CachedWindowInfo],
+        scTitles: [CGWindowID: String]
+    ) -> ([LiveWindow], [CGWindowID: CachedWindowInfo]) {
+        let allCGEntries = loadCGWindowEntries()
+        let cgEntriesByPID = Dictionary(grouping: allCGEntries, by: \.pid)
+        let onScreenWindowIDs = loadOnScreenWindowIDs()
+        let spaceMeta = SkyLightBridge.loadSpaceMetadata()
+        let targetsByPID = Dictionary(uniqueKeysWithValues: targets.map { ($0.pid, $0) })
+
+        var collected: [LiveWindow] = []
+        var axSeenWindowIDs: Set<CGWindowID> = []
+        var nextCache: [CGWindowID: CachedWindowInfo] = [:]
+
+        // 1. AX scan for current-Space and minimized windows
         for target in targets {
             let appElement = AXUIElementCreateApplication(target.pid)
             AXUIElementSetMessagingTimeout(appElement, 0.3)
@@ -174,6 +234,7 @@ final class WindowMonitor: ObservableObject {
                 }
 
                 let rawTitle = AccessibilityBridge.copyStringAttribute(axWindow, kAXTitleAttribute) ?? ""
+                let trimmedTitle = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
                 let rawDocument = AccessibilityBridge.copyStringAttribute(axWindow, kAXDocumentAttribute)
                 let documentPath = normalizeDocumentPath(rawDocument)
 
@@ -200,6 +261,28 @@ final class WindowMonitor: ObservableObject {
                     isFocused = false
                 }
 
+                var isOnCurrentSpace = true
+                var spaceLabel: String? = nil
+
+                if let wid {
+                    axSeenWindowIDs.insert(wid)
+                    nextCache[wid] = CachedWindowInfo(
+                        title: trimmedTitle,
+                        documentPath: documentPath,
+                        hasKnownTitle: !trimmedTitle.isEmpty,
+                        axElement: axWindow
+                    )
+
+                    if !isMinimized, let meta = spaceMeta,
+                       let wSpaces = SkyLightBridge.spaceIDs(for: wid), !wSpaces.isEmpty {
+                        let onActive = wSpaces.contains(where: { meta.activeSpaceIDs.contains($0) })
+                        if !onActive {
+                            isOnCurrentSpace = false
+                            spaceLabel = resolveSpaceLabel(spaceIDs: wSpaces, meta: meta)
+                        }
+                    }
+                }
+
                 let stableID: String
                 if let wid {
                     stableID = "\(target.pid)-\(wid)"
@@ -210,7 +293,7 @@ final class WindowMonitor: ObservableObject {
 
                 let signature = WindowSignature(
                     bundleIdentifier: target.bundleIdentifier,
-                    title: rawTitle.isEmpty ? target.appName : rawTitle,
+                    title: trimmedTitle.isEmpty ? target.appName : trimmedTitle,
                     documentPath: documentPath
                 )
 
@@ -221,12 +304,15 @@ final class WindowMonitor: ObservableObject {
                         cgWindowID: wid,
                         appName: target.appName,
                         bundleIdentifier: target.bundleIdentifier,
-                        title: rawTitle,
+                        title: trimmedTitle,
                         documentPath: documentPath,
                         frame: rect,
                         isMinimized: isMinimized,
                         isAppHidden: target.isHidden,
                         isFocused: isFocused,
+                        isOnCurrentSpace: isOnCurrentSpace,
+                        spaceLabel: spaceLabel,
+                        hasKnownTitle: !trimmedTitle.isEmpty,
                         signature: signature,
                         axElement: axWindow
                     )
@@ -234,22 +320,141 @@ final class WindowMonitor: ObservableObject {
             }
         }
 
-        return collected.sorted { lhs, rhs in
-            if lhs.isFocused != rhs.isFocused { return lhs.isFocused }
-            if lhs.appName != rhs.appName {
-                return lhs.appName.localizedCaseInsensitiveCompare(rhs.appName) == .orderedAscending
+        // 2. CoreGraphics scan to include windows living on other Desktops & Full-Screen Spaces
+        var liveCGWindowIDs: Set<CGWindowID> = []
+        for entry in allCGEntries {
+            liveCGWindowIDs.insert(entry.windowID)
+
+            if axSeenWindowIDs.contains(entry.windowID) {
+                continue
             }
-            return lhs.displayTitle.localizedCaseInsensitiveCompare(rhs.displayTitle) == .orderedAscending
+            guard let target = targetsByPID[entry.pid],
+                  entry.layer == 0,
+                  entry.alpha > 0.01 else {
+                continue
+            }
+
+            let cached = cache[entry.windowID]
+            let entryTitle = entry.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let scTitle = (scTitles[entry.windowID] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let wSpaces = SkyLightBridge.hasSpaceQuerySupport ? (SkyLightBridge.spaceIDs(for: entry.windowID) ?? []) : []
+
+            if cached == nil {
+                // Skip windows currently on screen that AX explicitly filtered out (e.g. non-standard dialogs/toolbars).
+                if onScreenWindowIDs.contains(entry.windowID) {
+                    continue
+                }
+                if entry.bounds.width < 120 || entry.bounds.height < 100 {
+                    continue
+                }
+                if SkyLightBridge.hasSpaceQuerySupport {
+                    if wSpaces.isEmpty {
+                        continue
+                    }
+                    if let meta = spaceMeta, wSpaces.contains(where: { meta.activeSpaceIDs.contains($0) }) {
+                        continue
+                    }
+                }
+                let preliminaryTitle = !entryTitle.isEmpty ? entryTitle : scTitle
+                if target.bundleIdentifier == "com.apple.finder" && preliminaryTitle.isEmpty {
+                    continue
+                }
+            }
+
+            let resolvedTitle: String
+            if !entryTitle.isEmpty {
+                resolvedTitle = entryTitle
+            } else if !scTitle.isEmpty {
+                resolvedTitle = scTitle
+            } else if let cached, cached.hasKnownTitle, !cached.title.isEmpty {
+                resolvedTitle = cached.title
+            } else {
+                resolvedTitle = ""
+            }
+
+            let hasKnownTitle = !resolvedTitle.isEmpty
+            let documentPath = cached?.documentPath
+            let spaceLabel = resolveSpaceLabel(spaceIDs: wSpaces, meta: spaceMeta)
+
+            nextCache[entry.windowID] = CachedWindowInfo(
+                title: resolvedTitle,
+                documentPath: documentPath,
+                hasKnownTitle: hasKnownTitle,
+                axElement: cached?.axElement
+            )
+
+            let rect = ScreenRect(
+                x: Double(entry.bounds.origin.x),
+                y: Double(entry.bounds.origin.y),
+                width: Double(entry.bounds.size.width),
+                height: Double(entry.bounds.size.height)
+            )
+
+            let signature = WindowSignature(
+                bundleIdentifier: target.bundleIdentifier,
+                title: hasKnownTitle ? resolvedTitle : target.appName,
+                documentPath: documentPath
+            )
+
+            collected.append(
+                LiveWindow(
+                    id: "\(target.pid)-\(entry.windowID)",
+                    pid: target.pid,
+                    cgWindowID: entry.windowID,
+                    appName: target.appName,
+                    bundleIdentifier: target.bundleIdentifier,
+                    title: resolvedTitle,
+                    documentPath: documentPath,
+                    frame: rect,
+                    isMinimized: false,
+                    isAppHidden: target.isHidden,
+                    isFocused: false,
+                    isOnCurrentSpace: false,
+                    spaceLabel: spaceLabel,
+                    hasKnownTitle: hasKnownTitle,
+                    signature: signature,
+                    axElement: cached?.axElement
+                )
+            )
         }
+
+        // 3. Prune closed windows from cache
+        let validIDs = liveCGWindowIDs.union(axSeenWindowIDs)
+        let prunedCache = nextCache.filter { validIDs.contains($0.key) }
+
+        // 4. Deterministic sorting prevents rows jumping when switching focus between windows
+        let sorted = collected.sorted { lhs, rhs in
+            let appCmp = lhs.appName.localizedCaseInsensitiveCompare(rhs.appName)
+            if appCmp != .orderedSame {
+                return appCmp == .orderedAscending
+            }
+            let titleCmp = lhs.displayTitle.localizedCaseInsensitiveCompare(rhs.displayTitle)
+            if titleCmp != .orderedSame {
+                return titleCmp == .orderedAscending
+            }
+            return lhs.id < rhs.id
+        }
+
+        return (sorted, prunedCache)
     }
 
-    nonisolated private static func loadCGWindowEntriesByPID() -> [pid_t: [CGWindowEntry]] {
+    nonisolated private static func resolveSpaceLabel(spaceIDs: [UInt64], meta: SpaceMetadata?) -> String {
+        guard let meta else { return "Other Space" }
+        if let firstOffSpace = spaceIDs.first(where: { !meta.activeSpaceIDs.contains($0) }),
+           let label = meta.labelBySpaceID[firstOffSpace] {
+            return label
+        }
+        return "Other Space"
+    }
+
+    nonisolated private static func loadCGWindowEntries() -> [CGWindowEntry] {
         let options: CGWindowListOption = [.optionAll, .excludeDesktopElements]
         guard let rawList = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
-            return [:]
+            return []
         }
 
-        var grouped: [pid_t: [CGWindowEntry]] = [:]
+        var entries: [CGWindowEntry] = []
+        entries.reserveCapacity(rawList.count)
         for info in rawList {
             guard let pidNumber = info[kCGWindowOwnerPID as String] as? NSNumber,
                   let widNumber = info[kCGWindowNumber as String] as? NSNumber,
@@ -260,11 +465,34 @@ final class WindowMonitor: ObservableObject {
             let pid = pid_t(pidNumber.int32Value)
             let wid = CGWindowID(widNumber.uint32Value)
             let title = info[kCGWindowName as String] as? String ?? ""
-            grouped[pid, default: []].append(
-                CGWindowEntry(windowID: wid, pid: pid, title: title, bounds: bounds)
+            let layer = (info[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
+            let alpha = (info[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1.0
+            entries.append(
+                CGWindowEntry(
+                    windowID: wid,
+                    pid: pid,
+                    title: title,
+                    bounds: bounds,
+                    layer: layer,
+                    alpha: alpha
+                )
             )
         }
-        return grouped
+        return entries
+    }
+
+    nonisolated private static func loadOnScreenWindowIDs() -> Set<CGWindowID> {
+        let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+        guard let rawList = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
+            return []
+        }
+        var ids: Set<CGWindowID> = []
+        for info in rawList {
+            if let widNumber = info[kCGWindowNumber as String] as? NSNumber {
+                ids.insert(CGWindowID(widNumber.uint32Value))
+            }
+        }
+        return ids
     }
 
     nonisolated private static func fallbackCGWindowID(

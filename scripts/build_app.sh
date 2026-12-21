@@ -9,44 +9,65 @@ DO_INSTALL=false
 DO_DMG=false
 DO_RUN=false
 DO_UNIVERSAL=false
+SIGN_IDENTITY=""
+FORCE_ADHOC=false
 
 usage() {
     cat <<EOF
 Usage: $(basename "$0") [options]
 
 Options:
-  --debug      Build debug configuration instead of release
-  --universal  Build a universal binary (arm64 + x86_64)
-  --install    Install PaneShelf.app into /Applications
-  --dmg        Create dist/PaneShelf.dmg with Applications symlink
-  --run        Launch the built app after packaging
-  -h, --help   Show this help message
+  --debug            Build debug configuration instead of release
+  --universal        Build a universal binary (arm64 + x86_64)
+  --sign <identity>  Sign with a specific codesigning identity (name or SHA-1)
+  --adhoc            Force ad-hoc signing (-)
+  --install          Install PaneShelf.app into /Applications
+  --dmg              Create dist/PaneShelf.dmg with Applications symlink
+  --run              Launch the built app after packaging
+  -h, --help         Show this help message
 EOF
 }
 
-for arg in "$@"; do
-    case "$arg" in
+while [[ $# -gt 0 ]]; do
+    case "$1" in
         --debug)
             BUILD_CONFIG="debug"
+            shift
             ;;
         --universal)
             DO_UNIVERSAL=true
+            shift
+            ;;
+        --sign)
+            if [[ $# -lt 2 ]]; then
+                echo "Error: --sign requires a signing identity argument." >&2
+                exit 1
+            fi
+            SIGN_IDENTITY="$2"
+            shift 2
+            ;;
+        --adhoc)
+            FORCE_ADHOC=true
+            shift
             ;;
         --install)
             DO_INSTALL=true
+            shift
             ;;
         --dmg)
             DO_DMG=true
+            shift
             ;;
         --run)
             DO_RUN=true
+            shift
             ;;
         -h|--help)
             usage
             exit 0
             ;;
         *)
-            echo "Unknown option: $arg" >&2
+            echo "Unknown option: $1" >&2
             usage >&2
             exit 1
             ;;
@@ -93,8 +114,28 @@ cp "${PROJECT_ROOT}/Resources/Info.plist" "${CONTENTS_DIR}/Info.plist"
 echo "==> Generating AppIcon.icns..."
 swift "${SCRIPT_DIR}/generate_icon.swift" "${RESOURCES_DIR}/AppIcon.icns"
 
-echo "==> Ad-hoc code signing ${APP_BUNDLE}..."
-codesign --force --deep --sign - "${APP_BUNDLE}"
+RESOLVED_IDENTITY="-"
+if [[ "${FORCE_ADHOC}" == true ]]; then
+    RESOLVED_IDENTITY="-"
+elif [[ -n "${SIGN_IDENTITY}" ]]; then
+    RESOLVED_IDENTITY="${SIGN_IDENTITY}"
+elif [[ -z "${CI:-}" ]] && command -v security >/dev/null 2>&1; then
+    IDENTITIES="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+    DETECTED="$(printf '%s\n' "${IDENTITIES}" | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' | head -n 1 || true)"
+    if [[ -z "${DETECTED}" ]]; then
+        DETECTED="$(printf '%s\n' "${IDENTITIES}" | sed -n 's/.*"\(Apple Development:[^"]*\)".*/\1/p' | head -n 1 || true)"
+    fi
+    if [[ -n "${DETECTED}" ]]; then
+        RESOLVED_IDENTITY="${DETECTED}"
+    fi
+fi
+
+if [[ "${RESOLVED_IDENTITY}" == "-" ]]; then
+    echo "==> Ad-hoc code signing ${APP_BUNDLE}..."
+else
+    echo "==> Code signing ${APP_BUNDLE} with '${RESOLVED_IDENTITY}'..."
+fi
+codesign --force --deep --sign "${RESOLVED_IDENTITY}" "${APP_BUNDLE}"
 
 if [[ "${DO_DMG}" == true ]]; then
     DMG_PATH="${DIST_DIR}/${APP_NAME}.dmg"
@@ -123,6 +164,7 @@ if [[ "${DO_INSTALL}" == true ]]; then
     pkill -x "${APP_NAME}" >/dev/null 2>&1 || true
     rm -rf "${INSTALL_PATH}"
     cp -R "${APP_BUNDLE}" "${INSTALL_PATH}"
+    xattr -cr "${INSTALL_PATH}" >/dev/null 2>&1 || true
     LAUNCH_TARGET="${INSTALL_PATH}"
     echo "==> Installed ${INSTALL_PATH}"
 fi

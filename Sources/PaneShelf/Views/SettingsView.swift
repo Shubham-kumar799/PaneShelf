@@ -156,6 +156,7 @@ struct SettingsView: View {
                     .frame(width: 56, alignment: .trailing)
             }
 
+            Toggle("Show windows from all Spaces", isOn: $settings.showAllSpaces)
             Toggle("Show minimized & hidden windows (dimmed)", isOn: $settings.showMinimizedWindows)
             Toggle("Collapsing a group minimizes its windows", isOn: $settings.collapseMinimizesWindows)
             Toggle("Enable global tiling hotkeys (⌃⌥ + Arrows / ↩ / C)", isOn: $settings.enableTilingHotkeys)
@@ -198,7 +199,7 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Screen Recording")
                             .font(.headline)
-                        Text("Optional — only needed for live window thumbnails.")
+                        Text("Optional — enables live thumbnails and instant titles for windows on unvisited Spaces.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

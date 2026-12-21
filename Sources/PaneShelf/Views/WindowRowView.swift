@@ -54,9 +54,27 @@ struct WindowRowView: View {
                         Text(window.isAppHidden ? "App Hidden" : "Minimized")
                             .font(.system(size: 10))
                             .foregroundStyle(.tertiary)
+                    } else if !window.isOnCurrentSpace && !window.hasKnownTitle {
+                        Text("Other Space · Click to switch")
+                            .font(.system(size: 10))
+                            .lineLimit(1)
+                            .foregroundStyle(.tertiary)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+
+                if !window.isOnCurrentSpace && !isHovering && !showingTilePopover {
+                    Text(window.spaceLabel ?? "Other Space")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(Color.primary.opacity(0.07))
+                        )
+                }
 
                 if isHovering || showingTilePopover {
                     HStack(spacing: 2) {

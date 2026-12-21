@@ -76,13 +76,18 @@ final class WorkspaceViewModel: ObservableObject {
 
     var sidebarScreenProvider: (() -> NSScreen?)?
     var onOpenSettings: (() -> Void)?
-    var onRequestHideSidebar: (() -> Void)?
+    var onRequestHideSidebar: ((Bool) -> Void)?
 
     private var navigator = KeyboardNavigator()
     private var showDesktopSavedIDs: Set<String> = []
     private var showDesktopGraceUntil: Date = .distantPast
+    private var sessionShelfByWindowID: [CGWindowID: UUID] = [:]
     private var cancellables: Set<AnyCancellable> = []
     private var statusClearTask: Task<Void, Never>?
+
+    func requestHideSidebar() {
+        onRequestHideSidebar?(true)
+    }
 
     var isDragging: Bool {
         activeDragCount > 0
@@ -100,13 +105,20 @@ final class WorkspaceViewModel: ObservableObject {
         shelfStore.shelves
     }
 
+    private var scopedWindows: [LiveWindow] {
+        settings.showAllSpaces
+            ? windowMonitor.windows
+            : windowMonitor.windows.filter { $0.isOnCurrentSpace || $0.isMinimized }
+    }
+
     var totalOpenWindowCount: Int {
-        windowMonitor.windows.count
+        scopedWindows.count
     }
 
     var activeWindow: LiveWindow? {
-        windowMonitor.windows.first(where: \.isFocused) ??
-            windowMonitor.windows.first(where: { !$0.isEffectivelyHidden })
+        scopedWindows.first(where: \.isFocused) ??
+            scopedWindows.first(where: { !$0.isEffectivelyHidden && $0.isOnCurrentSpace }) ??
+            scopedWindows.first(where: { !$0.isEffectivelyHidden })
     }
 
     init(
@@ -144,6 +156,13 @@ final class WorkspaceViewModel: ObservableObject {
             }
             .store(in: &cancellables)
 
+        settings.$showAllSpaces
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.rebuildSections()
+            }
+            .store(in: &cancellables)
+
         settings.$showMinimizedWindows
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
@@ -171,8 +190,8 @@ final class WorkspaceViewModel: ObservableObject {
 
     func rebuildSections() {
         let baseWindows = settings.showMinimizedWindows
-            ? windowMonitor.windows
-            : windowMonitor.windows.filter { !$0.isEffectivelyHidden }
+            ? scopedWindows
+            : scopedWindows.filter { !$0.isEffectivelyHidden }
 
         let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         var built: [WindowSection] = []
@@ -184,7 +203,7 @@ final class WorkspaceViewModel: ObservableObject {
             let shelfNameByID = Dictionary(uniqueKeysWithValues: shelfStore.shelves.map { ($0.id, $0.name) })
 
             for window in baseWindows {
-                let assignedID = shelfStore.shelfID(for: window.signature)
+                let assignedID = resolvedShelfID(for: window)
                 let shelfName = assignedID.flatMap { shelfNameByID[$0] }
                 let item = WindowFilterItem(
                     title: window.displayTitle,
@@ -304,10 +323,14 @@ final class WorkspaceViewModel: ObservableObject {
     // MARK: - Window Actions
 
     func focus(_ window: LiveWindow) {
+        let switchesSpace = !window.isOnCurrentSpace
         WindowActions.focus(window)
         navigator.select(window.id)
         selectedWindowID = window.id
-        scheduleRefresh()
+        scheduleRefresh(after: 180_000_000)
+        if switchesSpace {
+            scheduleRefresh(after: 600_000_000)
+        }
     }
 
     func toggleMinimized(_ window: LiveWindow) {
@@ -321,8 +344,7 @@ final class WorkspaceViewModel: ObservableObject {
     }
 
     func restore(_ window: LiveWindow) {
-        WindowActions.focus(window)
-        scheduleRefresh()
+        focus(window)
     }
 
     func close(_ window: LiveWindow) {
@@ -332,6 +354,11 @@ final class WorkspaceViewModel: ObservableObject {
     }
 
     func tile(_ window: LiveWindow, position: TilePosition) {
+        if !window.isOnCurrentSpace || window.axElement == nil {
+            focus(window)
+            showStatus("Switched to window's Space — tile again")
+            return
+        }
         WindowActions.tile(
             window,
             position: position,
@@ -482,7 +509,12 @@ final class WorkspaceViewModel: ObservableObject {
     }
 
     func assignWindow(_ window: LiveWindow, toShelfID shelfID: UUID) {
-        shelfStore.assign(signature: window.signature, toShelf: shelfID)
+        if let wid = window.cgWindowID {
+            sessionShelfByWindowID[wid] = shelfID
+        }
+        if window.hasKnownTitle {
+            shelfStore.assign(signature: window.signature, toShelf: shelfID)
+        }
         if let shelf = shelfStore.shelf(id: shelfID) {
             showStatus("Moved to \"\(shelf.name)\"")
         }
@@ -490,13 +522,35 @@ final class WorkspaceViewModel: ObservableObject {
     }
 
     func removeWindowFromShelf(_ window: LiveWindow) {
-        shelfStore.unassign(signature: window.signature)
+        if let wid = window.cgWindowID {
+            sessionShelfByWindowID.removeValue(forKey: wid)
+        }
+        if window.hasKnownTitle {
+            shelfStore.unassign(signature: window.signature)
+        }
         showStatus("Removed from shelf")
         rebuildSections()
     }
 
     func shelfID(for window: LiveWindow) -> UUID? {
-        shelfStore.shelfID(for: window.signature)
+        resolvedShelfID(for: window)
+    }
+
+    private func resolvedShelfID(for window: LiveWindow) -> UUID? {
+        if let wid = window.cgWindowID, let sessionShelfID = sessionShelfByWindowID[wid] {
+            if shelfStore.shelf(id: sessionShelfID) != nil {
+                if window.hasKnownTitle && shelfStore.shelfID(for: window.signature) != sessionShelfID {
+                    shelfStore.assign(signature: window.signature, toShelf: sessionShelfID)
+                }
+                return sessionShelfID
+            } else {
+                sessionShelfByWindowID.removeValue(forKey: wid)
+            }
+        }
+        guard window.hasKnownTitle else {
+            return nil
+        }
+        return shelfStore.shelfID(for: window.signature)
     }
 
     // MARK: - Drag and Drop
@@ -574,7 +628,7 @@ final class WorkspaceViewModel: ObservableObject {
         } else {
             navigator.reset()
             selectedWindowID = nil
-            onRequestHideSidebar?()
+            onRequestHideSidebar?(false)
         }
     }
 
@@ -595,9 +649,9 @@ final class WorkspaceViewModel: ObservableObject {
         }
     }
 
-    private func scheduleRefresh() {
+    private func scheduleRefresh(after nanoseconds: UInt64 = 140_000_000) {
         Task {
-            try? await Task.sleep(nanoseconds: 140_000_000)
+            try? await Task.sleep(nanoseconds: nanoseconds)
             windowMonitor.refresh()
         }
     }
