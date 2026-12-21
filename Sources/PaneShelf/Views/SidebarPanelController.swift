@@ -10,7 +10,9 @@ final class NonActivatingSidebarPanel: NSPanel {
 }
 
 final class EdgeTriggerView: NSView {
+    var edge: SidebarEdge = .left
     var onMouseEntered: (@MainActor () -> Void)?
+    var onClicked: (@MainActor () -> Void)?
     private var trackingArea: NSTrackingArea?
 
     override func updateTrackingAreas() {
@@ -28,9 +30,34 @@ final class EdgeTriggerView: NSView {
         trackingArea = area
     }
 
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        // Non-zero alpha ensures WindowServer hit-tests the strip over fullscreen windows.
+        NSColor(white: 0.5, alpha: 0.01).setFill()
+        bounds.fill()
+
+        let pillWidth: CGFloat = 3
+        let pillHeight: CGFloat = min(56, max(16, bounds.height - 8))
+        let pillX: CGFloat = (edge == .left) ? 1 : max(0, bounds.width - pillWidth - 1)
+        let pillY: CGFloat = (bounds.height - pillHeight) * 0.5
+        let pillRect = NSRect(x: pillX, y: pillY, width: pillWidth, height: pillHeight)
+        let pillPath = NSBezierPath(roundedRect: pillRect, xRadius: 1.5, yRadius: 1.5)
+
+        NSColor.white.withAlphaComponent(0.32).setFill()
+        pillPath.fill()
+        NSColor.black.withAlphaComponent(0.25).setStroke()
+        pillPath.lineWidth = 0.5
+        pillPath.stroke()
+    }
+
     override func mouseEntered(with event: NSEvent) {
         super.mouseEntered(with: event)
         onMouseEntered?()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        super.mouseDown(with: event)
+        onClicked?()
     }
 }
 
@@ -75,8 +102,10 @@ final class SidebarPanelController {
     private var isSidebarVisible = false
     private var isHoveringSidebar = false
     private var autoHideTimer: Timer?
+    private var edgePollTimer: Timer?
     private var keyMonitor: Any?
     private var screenObserver: NSObjectProtocol?
+    private var spaceObserver: NSObjectProtocol?
     private var cancellables: Set<AnyCancellable> = []
 
     var activeScreen: NSScreen? {
@@ -110,6 +139,7 @@ final class SidebarPanelController {
     func stop() {
         autoHideTimer?.invalidate()
         autoHideTimer = nil
+        stopEdgePollTimer()
         if let keyMonitor {
             NSEvent.removeMonitor(keyMonitor)
             self.keyMonitor = nil
@@ -117,6 +147,10 @@ final class SidebarPanelController {
         if let screenObserver {
             NotificationCenter.default.removeObserver(screenObserver)
             self.screenObserver = nil
+        }
+        if let spaceObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(spaceObserver)
+            self.spaceObserver = nil
         }
         for trigger in edgeTriggerPanels {
             trigger.orderOut(nil)
@@ -222,6 +256,16 @@ final class SidebarPanelController {
             }
         }
 
+        spaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.handleActiveSpaceChanged()
+            }
+        }
+
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             MainActor.assumeIsolated {
                 guard let self, let panel = self.sidebarPanel, panel.isKeyWindow else {
@@ -239,10 +283,12 @@ final class SidebarPanelController {
         autoHideTimer = nil
         switch settings.presentationMode {
         case .lockedVisible:
+            stopEdgePollTimer()
             hideEdgeTriggers()
             showSidebar(animated: !initial, makeKey: false)
         case .autoHide:
             rebuildEdgeTriggers()
+            startEdgePollTimerIfNeeded()
             if initial {
                 hideSidebar(animated: false)
             } else {
@@ -387,7 +433,7 @@ final class SidebarPanelController {
                 defer: false
             )
             trigger.isOpaque = false
-            trigger.backgroundColor = NSColor.clear
+            trigger.backgroundColor = NSColor(white: 0.5, alpha: 0.01)
             trigger.hasShadow = false
             trigger.hidesOnDeactivate = false
             trigger.level = .screenSaver
@@ -395,7 +441,11 @@ final class SidebarPanelController {
 
             let triggerView = EdgeTriggerView(frame: NSRect(origin: .zero, size: triggerRect.size))
             triggerView.autoresizingMask = [.width, .height]
+            triggerView.edge = settings.sidebarEdge
             triggerView.onMouseEntered = { [weak self, weak screen] in
+                self?.handleEdgeHover(on: screen)
+            }
+            triggerView.onClicked = { [weak self, weak screen] in
                 self?.handleEdgeHover(on: screen)
             }
             trigger.contentView = triggerView
@@ -422,12 +472,78 @@ final class SidebarPanelController {
 
     private func edgeTriggerFrame(on screen: NSScreen?) -> NSRect {
         let base = screen?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let thickness: CGFloat = 4
+        let thickness: CGFloat = 6
+        let topMargin: CGFloat = 28
+        let height = max(100, base.height - topMargin)
         let x: CGFloat = (settings.sidebarEdge == .left) ? base.minX : base.maxX - thickness
-        return NSRect(x: x, y: base.minY, width: thickness, height: base.height)
+        return NSRect(x: x, y: base.minY, width: thickness, height: height)
     }
 
-    // MARK: - Hover & Auto-Hide
+    // MARK: - Hover, Polling & Auto-Hide
+
+    private func startEdgePollTimerIfNeeded() {
+        guard settings.presentationMode == .autoHide, edgePollTimer == nil else { return }
+        edgePollTimer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.pollCursorForAutoHide()
+            }
+        }
+    }
+
+    private func stopEdgePollTimer() {
+        edgePollTimer?.invalidate()
+        edgePollTimer = nil
+    }
+
+    private func pollCursorForAutoHide() {
+        guard settings.presentationMode == .autoHide else {
+            stopEdgePollTimer()
+            return
+        }
+        let mouse = NSEvent.mouseLocation
+
+        if !isSidebarVisible {
+            let targetScreens: [NSScreen]
+            switch settings.displayTargeting {
+            case .cursor:
+                targetScreens = NSScreen.screens
+            case .primary:
+                targetScreens = [ScreenGeometryBridge.targetScreen(for: .primary)].compactMap { $0 }
+            }
+            for screen in targetScreens {
+                guard mouse.y >= screen.frame.minY && mouse.y <= screen.frame.maxY - 28 else {
+                    continue
+                }
+                let atEdge: Bool
+                switch settings.sidebarEdge {
+                case .left:
+                    atEdge = mouse.x >= screen.frame.minX && mouse.x <= screen.frame.minX + 4
+                case .right:
+                    atEdge = mouse.x >= screen.frame.maxX - 4 && mouse.x <= screen.frame.maxX
+                }
+                if atEdge {
+                    handleEdgeHover(on: screen)
+                    return
+                }
+            }
+        } else if let panel = sidebarPanel {
+            let inside = panel.frame.insetBy(dx: -8, dy: -8).contains(mouse)
+            if inside != isHoveringSidebar {
+                handleSidebarHover(inside)
+            }
+        }
+    }
+
+    private func handleActiveSpaceChanged() {
+        if isSidebarVisible {
+            sidebarPanel?.orderFrontRegardless()
+        }
+        if settings.presentationMode == .autoHide {
+            for trigger in edgeTriggerPanels {
+                trigger.orderFrontRegardless()
+            }
+        }
+    }
 
     private func handleEdgeHover(on screen: NSScreen?) {
         guard settings.presentationMode == .autoHide else { return }

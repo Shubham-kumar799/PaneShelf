@@ -56,6 +56,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         shelfStore.save()
     }
 
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        sidebarController?.showSidebar(animated: true, makeKey: true)
+        return true
+    }
+
     // MARK: - Menu Bar Status Item
 
     private func setupStatusItem() {
