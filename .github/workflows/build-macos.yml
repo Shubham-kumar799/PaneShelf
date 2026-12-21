@@ -1,0 +1,43 @@
+name: Build macOS App
+
+on:
+  push:
+    branches: [ main, master, 'feat/**' ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show Swift version
+        run: swift --version
+
+      - name: Run core unit tests
+        run: swift test
+
+      - name: Build PaneShelf.app and DMG
+        run: |
+          chmod +x scripts/build_app.sh
+          ./scripts/build_app.sh --universal --dmg
+
+      - name: Zip PaneShelf.app
+        run: |
+          cd dist
+          ditto -c -k --sequesterRsrc --keepParent PaneShelf.app PaneShelf-macOS.zip
+
+      - name: Upload PaneShelf.dmg artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PaneShelf-DMG
+          path: dist/PaneShelf.dmg
+
+      - name: Upload PaneShelf.app zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PaneShelf-App
+          path: dist/PaneShelf-macOS.zip
