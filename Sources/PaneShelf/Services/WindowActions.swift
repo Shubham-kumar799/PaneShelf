@@ -2,6 +2,14 @@ import AppKit
 import ApplicationServices
 import PaneShelfCore
 
+enum WindowMinimizeOutcome {
+    case minimized
+    case restored
+    case hidApp
+    case needsCurrentSpace
+    case failed
+}
+
 @MainActor
 enum WindowActions {
     static func focus(_ window: LiveWindow) {
@@ -32,19 +40,64 @@ enum WindowActions {
         }
     }
 
-    static func setMinimized(_ window: LiveWindow, minimized: Bool) {
-        guard let axElement = window.axElement else { return }
-        if !minimized && window.isAppHidden {
-            NSRunningApplication(processIdentifier: window.pid)?.unhide()
+    @discardableResult
+    static func setMinimized(
+        _ window: LiveWindow,
+        minimized: Bool,
+        allowAppHideFallback: Bool = false
+    ) -> WindowMinimizeOutcome {
+        if !minimized {
+            focus(window)
+            return .restored
         }
-        AccessibilityBridge.setBoolAttribute(axElement, kAXMinimizedAttribute, value: minimized)
+
+        if let axElement = window.axElement {
+            AXUIElementSetMessagingTimeout(axElement, 0.5)
+
+            // macOS forbids AXMinimized on native full-screen windows; hide the app instead.
+            if AccessibilityBridge.copyBoolAttribute(axElement, "AXFullScreen") == true {
+                let hid = NSRunningApplication(processIdentifier: window.pid)?.hide() ?? false
+                return hid ? .hidApp : .failed
+            }
+
+            if AccessibilityBridge.setBoolAttribute(axElement, kAXMinimizedAttribute, value: true) {
+                return .minimized
+            }
+
+            if let minButton = AccessibilityBridge.copyElementAttribute(axElement, kAXMinimizeButtonAttribute),
+               AccessibilityBridge.performAction(minButton, kAXPressAction) {
+                return .minimized
+            }
+
+            if !window.isOnCurrentSpace {
+                if allowAppHideFallback, NSRunningApplication(processIdentifier: window.pid)?.hide() == true {
+                    return .hidApp
+                }
+                return .needsCurrentSpace
+            }
+
+            if allowAppHideFallback, NSRunningApplication(processIdentifier: window.pid)?.hide() == true {
+                return .hidApp
+            }
+            return .failed
+        }
+
+        if allowAppHideFallback, NSRunningApplication(processIdentifier: window.pid)?.hide() == true {
+            return .hidApp
+        }
+        return .needsCurrentSpace
     }
 
-    static func toggleMinimized(_ window: LiveWindow) {
+    @discardableResult
+    static func toggleMinimized(
+        _ window: LiveWindow,
+        allowAppHideFallback: Bool = false
+    ) -> WindowMinimizeOutcome {
         if window.isEffectivelyHidden {
             focus(window)
+            return .restored
         } else {
-            setMinimized(window, minimized: true)
+            return setMinimized(window, minimized: true, allowAppHideFallback: allowAppHideFallback)
         }
     }
 

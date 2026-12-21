@@ -117,8 +117,11 @@ final class SidebarPanelController {
     private var autoHideTimer: Timer?
     private var edgePollTimer: Timer?
     private var keyMonitor: Any?
+    private var outsideClickMonitor: Any?
     private var screenObserver: NSObjectProtocol?
     private var spaceObserver: NSObjectProtocol?
+    private var suppressEdgeTriggerUntil: Date = .distantPast
+    private var lastShownAt: Date = .distantPast
     private var cancellables: Set<AnyCancellable> = []
 
     var activeScreen: NSScreen? {
@@ -156,6 +159,10 @@ final class SidebarPanelController {
         if let keyMonitor {
             NSEvent.removeMonitor(keyMonitor)
             self.keyMonitor = nil
+        }
+        if let outsideClickMonitor {
+            NSEvent.removeMonitor(outsideClickMonitor)
+            self.outsideClickMonitor = nil
         }
         if let screenObserver {
             NotificationCenter.default.removeObserver(screenObserver)
@@ -214,6 +221,7 @@ final class SidebarPanelController {
 
     private func bindSettings() {
         settings.$sidebarEdge
+            .dropFirst()
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 self?.repositionPanels(animated: false)
@@ -221,6 +229,7 @@ final class SidebarPanelController {
             .store(in: &cancellables)
 
         settings.$sidebarWidth
+            .dropFirst()
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 self?.repositionPanels(animated: false)
@@ -228,6 +237,7 @@ final class SidebarPanelController {
             .store(in: &cancellables)
 
         settings.$displayTargeting
+            .dropFirst()
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 self?.repositionPanels(animated: false)
@@ -235,6 +245,7 @@ final class SidebarPanelController {
             .store(in: &cancellables)
 
         settings.$presentationMode
+            .dropFirst()
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 self?.applyPresentationMode(initial: false)
@@ -242,6 +253,7 @@ final class SidebarPanelController {
             .store(in: &cancellables)
 
         settings.$appearanceMode
+            .dropFirst()
             .receive(on: RunLoop.main)
             .sink { [weak self] mode in
                 self?.sidebarPanel?.appearance = mode.nsAppearance
@@ -265,7 +277,7 @@ final class SidebarPanelController {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                self?.repositionPanels(animated: false)
+                self?.handleScreenParametersChanged()
             }
         }
 
@@ -287,6 +299,14 @@ final class SidebarPanelController {
                 return self.handleKeyDown(event) ? nil : event
             }
         }
+
+        outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.handleOutsideClick()
+            }
+        }
     }
 
     // MARK: - Presentation Control
@@ -305,6 +325,7 @@ final class SidebarPanelController {
             if initial {
                 hideSidebar(animated: false)
             } else {
+                suppressEdgeTriggerUntil = Date().addingTimeInterval(0.35)
                 scheduleAutoHideIfNeeded()
             }
         }
@@ -345,6 +366,7 @@ final class SidebarPanelController {
             panel.makeKey()
         }
         isSidebarVisible = true
+        lastShownAt = Date()
         autoHideTimer?.invalidate()
         hideEdgeTriggers()
 
@@ -388,7 +410,7 @@ final class SidebarPanelController {
     func repositionPanels(animated: Bool) {
         currentScreen = ScreenGeometryBridge.targetScreen(for: settings.displayTargeting)
         let frame = panelFrame(on: currentScreen, visible: isSidebarVisible)
-        if let panel = sidebarPanel {
+        if let panel = sidebarPanel, isSidebarVisible {
             panel.contentView?.frame = NSRect(origin: .zero, size: frame.size)
             if animated {
                 NSAnimationContext.runAnimationGroup { context in
@@ -412,6 +434,30 @@ final class SidebarPanelController {
         }
     }
 
+    private func hasAdjacentScreen(on edge: SidebarEdge, of screen: NSScreen, atY y: CGFloat? = nil) -> Bool {
+        let screens = NSScreen.screens
+        guard screens.count > 1 else { return false }
+        let frame = screen.frame
+        let edgeX: CGFloat = (edge == .left) ? frame.minX : frame.maxX
+        for other in screens where other !== screen {
+            let otherFrame = other.frame
+            let oppositeX: CGFloat = (edge == .left) ? otherFrame.maxX : otherFrame.minX
+            guard abs(oppositeX - edgeX) <= 2.0 else { continue }
+            if let y {
+                if y >= otherFrame.minY && y <= otherFrame.maxY {
+                    return true
+                }
+            } else {
+                let overlapBottom = max(frame.minY, otherFrame.minY)
+                let overlapTop = min(frame.maxY, otherFrame.maxY)
+                if overlapTop > overlapBottom {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     private func rebuildEdgeTriggers() {
         for trigger in edgeTriggerPanels {
             trigger.orderOut(nil)
@@ -433,6 +479,9 @@ final class SidebarPanelController {
         }
 
         for screen in targetScreens {
+            if NSScreen.screens.count > 1 && hasAdjacentScreen(on: settings.sidebarEdge, of: screen) {
+                continue
+            }
             let triggerRect = edgeTriggerFrame(on: screen)
             let trigger = NSPanel(
                 contentRect: triggerRect,
@@ -514,6 +563,7 @@ final class SidebarPanelController {
         let mouse = NSEvent.mouseLocation
 
         if !isSidebarVisible {
+            guard Date() >= suppressEdgeTriggerUntil else { return }
             let targetScreens: [NSScreen]
             switch settings.displayTargeting {
             case .cursor:
@@ -523,6 +573,9 @@ final class SidebarPanelController {
             }
             for screen in targetScreens {
                 guard mouse.y >= screen.frame.minY && mouse.y <= screen.frame.maxY - 28 else {
+                    continue
+                }
+                if hasAdjacentScreen(on: settings.sidebarEdge, of: screen, atY: mouse.y) {
                     continue
                 }
                 let atEdge: Bool
@@ -546,6 +599,11 @@ final class SidebarPanelController {
     }
 
     private func handleActiveSpaceChanged() {
+        suppressEdgeTriggerUntil = Date().addingTimeInterval(0.55)
+        if settings.presentationMode == .autoHide && isSidebarVisible {
+            hideSidebar(animated: false)
+            return
+        }
         repositionPanels(animated: false)
         if isSidebarVisible {
             sidebarPanel?.orderFrontRegardless()
@@ -556,8 +614,38 @@ final class SidebarPanelController {
         }
     }
 
+    private func handleScreenParametersChanged() {
+        suppressEdgeTriggerUntil = Date().addingTimeInterval(0.55)
+        if settings.presentationMode == .autoHide && isSidebarVisible {
+            hideSidebar(animated: false)
+            return
+        }
+        repositionPanels(animated: false)
+    }
+
+    private func handleOutsideClick() {
+        guard isSidebarVisible,
+              settings.presentationMode == .autoHide,
+              let panel = sidebarPanel,
+              Date().timeIntervalSince(lastShownAt) >= 0.15,
+              !viewModel.isDragging,
+              !viewModel.isPopoverOpen,
+              panel.childWindows?.isEmpty ?? true,
+              panel.attachedSheet == nil,
+              viewModel.shelfSheetMode == nil else {
+            return
+        }
+        if !panel.frame.contains(NSEvent.mouseLocation) {
+            hideSidebar(animated: true)
+        }
+    }
+
     private func handleEdgeHover(on screen: NSScreen?) {
-        guard settings.presentationMode == .autoHide else { return }
+        guard settings.presentationMode == .autoHide,
+              !isSidebarVisible,
+              Date() >= suppressEdgeTriggerUntil else {
+            return
+        }
         showSidebar(animated: true, makeKey: false, on: screen)
     }
 

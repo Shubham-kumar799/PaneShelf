@@ -178,7 +178,7 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Accessibility")
                             .font(.headline)
-                        Text("Required to list, focus, minimize, and tile windows.")
+                        Text("Required to list, focus, minimize, and tile windows (under Device Control / System & App Protection Override on macOS 27).")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

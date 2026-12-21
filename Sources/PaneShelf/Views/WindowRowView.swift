@@ -26,42 +26,49 @@ struct WindowRowView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                // Active indicator dot
-                Circle()
-                    .fill(window.isFocused ? accentColor : Color.clear)
-                    .frame(width: 5, height: 5)
+                HStack(spacing: 8) {
+                    // Active indicator dot
+                    Circle()
+                        .fill(window.isFocused ? accentColor : Color.clear)
+                        .frame(width: 5, height: 5)
 
-                Image(nsImage: appIcon)
-                    .resizable()
-                    .interpolation(.high)
-                    .frame(width: density.iconSize, height: density.iconSize)
-                    .opacity(window.isEffectivelyHidden ? 0.5 : 1.0)
+                    Image(nsImage: appIcon)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: density.iconSize, height: density.iconSize)
+                        .opacity(window.isEffectivelyHidden ? 0.5 : 1.0)
 
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(window.displayTitle)
-                        .font(.system(size: 12, weight: window.isFocused ? .semibold : .regular))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .foregroundStyle(window.isEffectivelyHidden ? .secondary : .primary)
-
-                    if let subtitle = window.subtitle {
-                        Text(subtitle)
-                            .font(.system(size: 10))
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(window.displayTitle)
+                            .font(.system(size: 12, weight: window.isFocused ? .semibold : .regular))
                             .lineLimit(1)
-                            .truncationMode(.middle)
-                            .foregroundStyle(.tertiary)
-                    } else if window.isEffectivelyHidden {
-                        Text(window.isAppHidden ? "App Hidden" : "Minimized")
-                            .font(.system(size: 10))
-                            .foregroundStyle(.tertiary)
-                    } else if !window.isOnCurrentSpace && !window.hasKnownTitle {
-                        Text("Other Space · Click to switch")
-                            .font(.system(size: 10))
-                            .lineLimit(1)
-                            .foregroundStyle(.tertiary)
+                            .truncationMode(.tail)
+                            .foregroundStyle(window.isEffectivelyHidden ? .secondary : .primary)
+
+                        if let subtitle = window.subtitle {
+                            Text(subtitle)
+                                .font(.system(size: 10))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .foregroundStyle(.tertiary)
+                        } else if window.isEffectivelyHidden {
+                            Text(window.isAppHidden ? "App Hidden" : "Minimized")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.tertiary)
+                        } else if !window.isOnCurrentSpace && !window.hasKnownTitle {
+                            Text("Other Space · Click to switch")
+                                .font(.system(size: 10))
+                                .lineLimit(1)
+                                .foregroundStyle(.tertiary)
+                        }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    onFocus()
+                }
 
                 if !window.isOnCurrentSpace && !isHovering && !showingTilePopover {
                     Text(window.spaceLabel ?? "Other Space")
@@ -89,6 +96,7 @@ struct WindowRowView: View {
                                     RoundedRectangle(cornerRadius: 5, style: .continuous)
                                         .fill(Color.primary.opacity(0.08))
                                 )
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .help("Tile Window")
@@ -110,6 +118,7 @@ struct WindowRowView: View {
                                     RoundedRectangle(cornerRadius: 5, style: .continuous)
                                         .fill(Color.primary.opacity(0.08))
                                 )
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .help(window.isEffectivelyHidden ? "Restore Window" : "Minimize Window")
@@ -129,6 +138,9 @@ struct WindowRowView: View {
                     )
                     .padding(.leading, 13)
                     .opacity(window.isEffectivelyHidden ? 0.45 : 1.0)
+                    .onTapGesture {
+                        onFocus()
+                    }
             }
         }
         .padding(.horizontal, 8)
@@ -146,9 +158,6 @@ struct WindowRowView: View {
             if showingTilePopover {
                 onPopoverVisibilityChanged(false)
             }
-        }
-        .onTapGesture {
-            onFocus()
         }
         .draggable("window:\(window.id)")
         .contextMenu {

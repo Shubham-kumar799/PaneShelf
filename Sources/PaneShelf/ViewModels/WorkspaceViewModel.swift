@@ -163,6 +163,13 @@ final class WorkspaceViewModel: ObservableObject {
             }
             .store(in: &cancellables)
 
+        settings.$accentPresetID
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.rebuildSections()
+            }
+            .store(in: &cancellables)
+
         settings.$showMinimizedWindows
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
@@ -334,13 +341,32 @@ final class WorkspaceViewModel: ObservableObject {
     }
 
     func toggleMinimized(_ window: LiveWindow) {
-        WindowActions.toggleMinimized(window)
-        scheduleRefresh()
+        let isSingleWindowApp = windowMonitor.windows.filter { $0.pid == window.pid }.count <= 1
+        let outcome = WindowActions.toggleMinimized(window, allowAppHideFallback: isSingleWindowApp)
+        showMinimizeStatus(outcome, for: window)
+        scheduleRefresh(after: 180_000_000)
     }
 
     func minimize(_ window: LiveWindow) {
-        WindowActions.setMinimized(window, minimized: true)
-        scheduleRefresh()
+        let isSingleWindowApp = windowMonitor.windows.filter { $0.pid == window.pid }.count <= 1
+        let outcome = WindowActions.setMinimized(window, minimized: true, allowAppHideFallback: isSingleWindowApp)
+        showMinimizeStatus(outcome, for: window)
+        scheduleRefresh(after: 180_000_000)
+    }
+
+    private func showMinimizeStatus(_ outcome: WindowMinimizeOutcome, for window: LiveWindow) {
+        switch outcome {
+        case .minimized:
+            showStatus("Minimized \"\(window.displayTitle)\"")
+        case .restored:
+            showStatus("Restored \"\(window.displayTitle)\"")
+        case .hidApp:
+            showStatus("Hid \(window.appName)")
+        case .needsCurrentSpace:
+            showStatus("Switch to window's Space to minimize")
+        case .failed:
+            showStatus("Could not minimize \"\(window.displayTitle)\"")
+        }
     }
 
     func restore(_ window: LiveWindow) {

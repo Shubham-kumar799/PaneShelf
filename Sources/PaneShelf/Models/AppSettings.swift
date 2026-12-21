@@ -121,7 +121,7 @@ final class AppSettings: ObservableObject {
         self.defaults = defaults
 
         self.sidebarEdge = SidebarEdge(rawValue: defaults.string(forKey: Keys.sidebarEdge) ?? "") ?? .left
-        self.presentationMode = SidebarPresentationMode(rawValue: defaults.string(forKey: Keys.presentationMode) ?? "") ?? .lockedVisible
+        self.presentationMode = SidebarPresentationMode(rawValue: defaults.string(forKey: Keys.presentationMode) ?? "") ?? .autoHide
         self.displayTargeting = DisplayTargetingMode(rawValue: defaults.string(forKey: Keys.displayTargeting) ?? "") ?? .primary
         self.groupingMode = GroupingMode(rawValue: defaults.string(forKey: Keys.groupingMode) ?? "") ?? .byShelf
 
