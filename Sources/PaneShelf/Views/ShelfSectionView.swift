@@ -27,7 +27,7 @@ struct ShelfSectionView: View {
         VStack(alignment: .leading, spacing: 3) {
             sectionHeader
                 .contentShape(Rectangle())
-                .onHover { hovering in
+                .onAlwaysHover { hovering in
                     isHeaderHovering = hovering
                 }
                 .onTapGesture {
@@ -121,7 +121,7 @@ struct ShelfSectionView: View {
 
             Spacer(minLength: 4)
 
-            if isHeaderHovering, case .shelf(let shelf) = section.kind {
+            if case .shelf(let shelf) = section.kind {
                 Menu {
                     Button("Edit Shelf…") {
                         viewModel.presentEditShelf(shelf)
@@ -143,6 +143,8 @@ struct ShelfSectionView: View {
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .help("Shelf Options")
+                .opacity(isHeaderHovering ? 1 : 0)
+                .allowsHitTesting(isHeaderHovering)
             }
         }
         .padding(.horizontal, 6)

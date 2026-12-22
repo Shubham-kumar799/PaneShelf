@@ -132,7 +132,7 @@ private struct HeaderIconButton: View {
         }
         .buttonStyle(.plain)
         .help(helpText)
-        .onHover { hovering in
+        .onAlwaysHover { hovering in
             isHovering = hovering
         }
     }

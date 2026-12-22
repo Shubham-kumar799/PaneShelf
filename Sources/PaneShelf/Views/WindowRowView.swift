@@ -79,44 +79,46 @@ struct WindowRowView: View {
                                 .fill(Color.primary.opacity(0.07))
                         )
                 }
-
-                if isHovering {
-                    HStack(spacing: 2) {
-                        Menu {
-                            shelfMenuItems
-                        } label: {
-                            Image(systemName: "tray.and.arrow.down")
-                                .font(.system(size: 10.5, weight: .medium))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 20, height: 20)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                        .fill(Color.primary.opacity(0.08))
-                                )
-                                .contentShape(Rectangle())
-                        }
-                        .menuStyle(.borderlessButton)
-                        .menuIndicator(.hidden)
-                        .fixedSize()
-                        .help("Move to Shelf")
-
-                        Button {
-                            onRename()
-                        } label: {
-                            Image(systemName: "pencil")
-                                .font(.system(size: 10.5, weight: .medium))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 20, height: 20)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                        .fill(Color.primary.opacity(0.08))
-                                )
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .help("Rename Window")
+            }
+            .padding(.trailing, isHovering ? 48 : 0)
+            .overlay(alignment: .trailing) {
+                HStack(spacing: 3) {
+                    Menu {
+                        shelfMenuItems
+                    } label: {
+                        Image(systemName: "tray.and.arrow.down")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.primary.opacity(0.75))
+                            .frame(width: 21, height: 21)
+                            .background(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .fill(Color.primary.opacity(0.10))
+                            )
+                            .contentShape(Rectangle())
                     }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("Move to Shelf")
+
+                    Button {
+                        onRename()
+                    } label: {
+                        Image(systemName: "pencil")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.primary.opacity(0.75))
+                            .frame(width: 21, height: 21)
+                            .background(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .fill(Color.primary.opacity(0.10))
+                            )
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Rename Window")
                 }
+                .opacity(isHovering ? 1 : 0)
+                .allowsHitTesting(isHovering)
             }
 
             if let thumbnail {
@@ -139,7 +141,7 @@ struct WindowRowView: View {
         .padding(.vertical, density.verticalPadding)
         .background(rowBackground)
         .contentShape(Rectangle())
-        .onHover { hovering in
+        .onAlwaysHover { hovering in
             isHovering = hovering
         }
         .draggable("window:\(window.id)")

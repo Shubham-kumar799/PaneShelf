@@ -126,6 +126,8 @@ final class SidebarPanelController {
     private var lastShownAt: Date = .distantPast
     private var lastCursorInsideAt: Date = .distantPast
     private var lastPanelInteractionAt: Date = .distantPast
+    var onToggleHotKey: (() -> Void)?
+
     private var cancellables: Set<AnyCancellable> = []
 
     var activeScreen: NSScreen? {
@@ -205,7 +207,8 @@ final class SidebarPanelController {
         panel.isFloatingPanel = true
         panel.becomesKeyOnlyIfNeeded = true
         panel.hidesOnDeactivate = false
-        panel.level = .floating
+        panel.level = .statusBar
+        panel.acceptsMouseMovedEvents = true
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
@@ -274,7 +277,8 @@ final class SidebarPanelController {
             .receive(on: RunLoop.main)
             .sink { [weak self] mode in
                 if mode != nil {
-                    self?.sidebarPanel?.makeKeyAndOrderFront(nil)
+                    self?.sidebarPanel?.orderFrontRegardless()
+                    self?.sidebarPanel?.makeKey()
                 }
             }
             .store(in: &cancellables)
@@ -283,7 +287,8 @@ final class SidebarPanelController {
             .receive(on: RunLoop.main)
             .sink { [weak self] window in
                 if window != nil {
-                    self?.sidebarPanel?.makeKeyAndOrderFront(nil)
+                    self?.sidebarPanel?.orderFrontRegardless()
+                    self?.sidebarPanel?.makeKey()
                 }
             }
             .store(in: &cancellables)
@@ -334,10 +339,22 @@ final class SidebarPanelController {
 
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             MainActor.assumeIsolated {
-                guard let self, let panel = self.sidebarPanel, panel.isKeyWindow else {
+                guard let self, let panel = self.sidebarPanel else {
+                    return event
+                }
+                let targetWindow = event.window ?? NSApp.keyWindow
+                let isPanel = (targetWindow === panel && panel.isKeyWindow)
+                let isAttachedSheet = (targetWindow?.sheetParent === panel && targetWindow?.isKeyWindow == true)
+                guard isPanel || isAttachedSheet else {
                     return event
                 }
                 self.lastPanelInteractionAt = Date()
+                if let activeWindow = targetWindow, self.handleTextEditShortcut(event, in: activeWindow) {
+                    return nil
+                }
+                guard isPanel && panel.attachedSheet == nil else {
+                    return event
+                }
                 return self.handleKeyDown(event) ? nil : event
             }
         }
@@ -349,7 +366,8 @@ final class SidebarPanelController {
                 guard let self, let panel = self.sidebarPanel, self.isSidebarVisible else {
                     return event
                 }
-                if event.window === panel || (event.type == .keyDown && panel.isKeyWindow) {
+                let isPanelEvent = event.window === panel || event.window?.sheetParent === panel
+                if isPanelEvent || (event.type == .keyDown && (panel.isKeyWindow || panel.attachedSheet?.isKeyWindow == true)) {
                     self.lastPanelInteractionAt = Date()
                 }
                 return event
@@ -388,13 +406,14 @@ final class SidebarPanelController {
     }
 
     func toggleSidebar() {
-        if isSidebarVisible {
+        if isSidebarVisible && (sidebarPanel?.isVisible ?? false) {
             if settings.presentationMode == .autoHide {
                 hideSidebar(animated: true)
             } else if let panel = sidebarPanel, panel.isKeyWindow {
                 hideSidebar(animated: true)
             } else {
-                sidebarPanel?.makeKeyAndOrderFront(nil)
+                sidebarPanel?.orderFrontRegardless()
+                sidebarPanel?.makeKey()
             }
         } else {
             showSidebar(animated: true, makeKey: true)
@@ -411,16 +430,16 @@ final class SidebarPanelController {
             currentScreen = ScreenGeometryBridge.targetScreen(for: .primary)
         }
         let targetFrame = panelFrame(on: currentScreen, visible: true)
-        let startFrame = panelFrame(on: currentScreen, visible: false)
+        let startFrame = panelSlideStartFrame(on: currentScreen)
 
-        if !isSidebarVisible {
+        panel.level = .statusBar
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+
+        if !isSidebarVisible || !panel.isVisible {
             panel.setFrame(animated ? startFrame : targetFrame, display: true)
         }
         panel.contentView?.frame = NSRect(origin: .zero, size: targetFrame.size)
         panel.orderFrontRegardless()
-        if makeKey {
-            panel.makeKey()
-        }
 
         let now = Date()
         isSidebarVisible = true
@@ -431,13 +450,27 @@ final class SidebarPanelController {
         hideEdgeTriggers()
 
         if animated {
-            NSAnimationContext.runAnimationGroup { context in
+            NSAnimationContext.runAnimationGroup({ context in
                 context.duration = 0.20
                 context.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 panel.animator().setFrame(targetFrame, display: true)
+            }, completionHandler: { [weak self] in
+                Task { @MainActor in
+                    guard let self, self.isSidebarVisible else { return }
+                    panel.orderFrontRegardless()
+                    if makeKey {
+                        panel.makeKey()
+                    }
+                }
+            })
+            if makeKey {
+                panel.makeKey()
             }
         } else {
             panel.setFrame(targetFrame, display: true)
+            if makeKey {
+                panel.makeKey()
+            }
         }
     }
 
@@ -585,6 +618,23 @@ final class SidebarPanelController {
             x = visible ? full.minX : full.minX - width - 8
         case .right:
             x = visible ? full.maxX - width : full.maxX + 8
+        }
+        return NSRect(x: x, y: bottomY, width: width, height: height)
+    }
+
+    private func panelSlideStartFrame(on screen: NSScreen?) -> NSRect {
+        let full = screen?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let visibleRect = screen?.visibleFrame ?? full
+        let width = CGFloat(settings.sidebarWidth)
+        let topY = visibleRect.maxY
+        let bottomY = full.minY
+        let height = max(200, topY - bottomY)
+        let x: CGFloat
+        switch settings.sidebarEdge {
+        case .left:
+            x = full.minX - width + 1
+        case .right:
+            x = full.maxX - 1
         }
         return NSRect(x: x, y: bottomY, width: width, height: height)
     }
@@ -743,12 +793,62 @@ final class SidebarPanelController {
 
     // MARK: - Keyboard Navigation
 
-    private func handleKeyDown(_ event: NSEvent) -> Bool {
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+    private func handleTextEditShortcut(_ event: NSEvent, in window: NSWindow) -> Bool {
+        guard let text = window.firstResponder as? NSText else { return false }
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        let key = event.charactersIgnoringModifiers?.lowercased()
 
-        // Command+F focuses sidebar search
-        if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "f" {
+        if modifiers == .command {
+            switch key {
+            case "a":
+                text.selectAll(nil)
+                return true
+            case "c":
+                text.copy(nil)
+                return true
+            case "x":
+                text.cut(nil)
+                return true
+            case "v":
+                text.paste(nil)
+                return true
+            case "z":
+                if let undo = (text as? NSTextView)?.undoManager ?? window.undoManager, undo.canUndo {
+                    undo.undo()
+                }
+                return true
+            default:
+                return false
+            }
+        }
+
+        if modifiers == [.command, .shift], key == "z" {
+            if let undo = (text as? NSTextView)?.undoManager ?? window.undoManager, undo.canRedo {
+                undo.redo()
+            }
+            return true
+        }
+
+        return false
+    }
+
+    private func handleKeyDown(_ event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+
+        // Command+F focuses sidebar search and selects existing text
+        if modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "f" {
             viewModel.isSearchFocused = true
+            if let text = sidebarPanel?.firstResponder as? NSText {
+                text.selectAll(nil)
+            }
+            return true
+        }
+
+        // Option+S toggles the sidebar when it already holds key focus
+        if modifiers == .option, event.keyCode == 1 {
+            if !event.isARepeat {
+                onToggleHotKey?()
+            }
             return true
         }
 
