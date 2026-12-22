@@ -22,7 +22,7 @@ final class AppSettings: ObservableObject {
         static let launchAtLogin = "launchAtLogin"
     }
 
-    private static let currentSchemaVersion = 2
+    private static let currentSchemaVersion = 3
 
     @Published var sidebarEdge: SidebarEdge {
         didSet { defaults.set(sidebarEdge.rawValue, forKey: Keys.sidebarEdge) }
@@ -97,9 +97,16 @@ final class AppSettings: ObservableObject {
         self.defaults = defaults
 
         let storedSchema = defaults.integer(forKey: Keys.settingsSchemaVersion)
-        if storedSchema < Self.currentSchemaVersion {
-            defaults.set(3.0, forKey: Keys.autoHideDelay)
+        if storedSchema < 2 {
+            defaults.set(2.0, forKey: Keys.autoHideDelay)
             defaults.set(SidebarPresentationMode.autoHide.rawValue, forKey: Keys.presentationMode)
+        } else if storedSchema < 3 {
+            let existingDelay = defaults.object(forKey: Keys.autoHideDelay) as? Double
+            if existingDelay == nil || abs((existingDelay ?? 0) - 3.0) < 0.001 {
+                defaults.set(2.0, forKey: Keys.autoHideDelay)
+            }
+        }
+        if storedSchema < Self.currentSchemaVersion {
             defaults.set(Self.currentSchemaVersion, forKey: Keys.settingsSchemaVersion)
         }
 
@@ -111,7 +118,7 @@ final class AppSettings: ObservableObject {
         let storedWidth = defaults.object(forKey: Keys.sidebarWidth) as? Double ?? 276
         self.sidebarWidth = min(max(storedWidth, 220), 420)
 
-        let storedDelay = defaults.object(forKey: Keys.autoHideDelay) as? Double ?? 3.0
+        let storedDelay = defaults.object(forKey: Keys.autoHideDelay) as? Double ?? 2.0
         self.autoHideDelay = min(max(storedDelay, 0.5), 10.0)
 
         self.appearanceMode = AppearanceMode(rawValue: defaults.string(forKey: Keys.appearanceMode) ?? "") ?? .system

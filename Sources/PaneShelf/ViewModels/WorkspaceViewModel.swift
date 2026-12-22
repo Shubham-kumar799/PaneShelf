@@ -96,6 +96,11 @@ final class WorkspaceViewModel: ObservableObject {
         activePopoverCount = max(0, activePopoverCount + (open ? 1 : -1))
     }
 
+    func resetTransientInteractionState() {
+        activeDragCount = 0
+        activePopoverCount = 0
+    }
+
     var allShelves: [ShelfDefinition] {
         shelfStore.shelves
     }

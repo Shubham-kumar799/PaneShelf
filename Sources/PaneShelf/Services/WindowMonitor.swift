@@ -42,6 +42,7 @@ final class WindowMonitor: ObservableObject {
     private var remoteTokenRetryAfter: [CGWindowID: Date] = [:]
     private var scTitleCache: [CGWindowID: String] = [:]
     private var lastSCTitleFetch: Date = .distantPast
+    private var wakeRefreshTask: Task<Void, Never>?
     private var isScanning = false
     private let ownPID = ProcessInfo.processInfo.processIdentifier
 
@@ -63,11 +64,24 @@ final class WindowMonitor: ObservableObject {
     func stop() {
         refreshTimer?.invalidate()
         refreshTimer = nil
+        wakeRefreshTask?.cancel()
+        wakeRefreshTask = nil
         let center = NSWorkspace.shared.notificationCenter
         for observer in workspaceObservers {
             center.removeObserver(observer)
         }
         workspaceObservers.removeAll()
+    }
+
+    func handleSystemWake() {
+        remoteTokenRetryAfter.removeAll()
+        wakeRefreshTask?.cancel()
+        refresh()
+        wakeRefreshTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.refresh()
+        }
     }
 
     func requestAccessibilityPermission() {
@@ -163,7 +177,10 @@ final class WindowMonitor: ObservableObject {
             NSWorkspace.didTerminateApplicationNotification,
             NSWorkspace.didHideApplicationNotification,
             NSWorkspace.didUnhideApplicationNotification,
-            NSWorkspace.activeSpaceDidChangeNotification
+            NSWorkspace.activeSpaceDidChangeNotification,
+            NSWorkspace.didWakeNotification,
+            NSWorkspace.screensDidWakeNotification,
+            NSWorkspace.sessionDidBecomeActiveNotification
         ]
 
         for name in names {
@@ -171,6 +188,12 @@ final class WindowMonitor: ObservableObject {
                 let activatedPID = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
                 Task { @MainActor in
                     guard let self else { return }
+                    if name == NSWorkspace.didWakeNotification ||
+                        name == NSWorkspace.screensDidWakeNotification ||
+                        name == NSWorkspace.sessionDidBecomeActiveNotification {
+                        self.handleSystemWake()
+                        return
+                    }
                     if name == NSWorkspace.activeSpaceDidChangeNotification {
                         self.remoteTokenRetryAfter.removeAll()
                     } else if name == NSWorkspace.didActivateApplicationNotification, let activatedPID {

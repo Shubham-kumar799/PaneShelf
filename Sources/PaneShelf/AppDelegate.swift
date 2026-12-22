@@ -14,10 +14,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var settingsController: SettingsWindowController!
     private var hotKeyManager: HotKeyManager!
     private var statusItem: NSStatusItem?
+    private var backgroundActivity: NSObjectProtocol?
+    private var wakeObservers: [NSObjectProtocol] = []
     private var cancellables: Set<AnyCancellable> = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        backgroundActivity = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiatedAllowingIdleSystemSleep],
+            reason: "Keep PaneShelf edge trigger and global hotkey responsive without blocking system sleep"
+        )
         NSApp.appearance = settings.appearanceMode.nsAppearance
         settings.$appearanceMode
             .dropFirst()
@@ -53,6 +59,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         setupStatusItem()
         setupHotKeys()
 
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        let wakeNames: [NSNotification.Name] = [
+            NSWorkspace.didWakeNotification,
+            NSWorkspace.screensDidWakeNotification,
+            NSWorkspace.sessionDidBecomeActiveNotification
+        ]
+        wakeObservers = wakeNames.map { name in
+            wsCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    self?.hotKeyManager?.handleSystemWake()
+                }
+            }
+        }
+
         windowMonitor.start()
         if settings.showThumbnails {
             thumbnailService.captureIfNeeded(for: windowMonitor.windows, enabled: true)
@@ -60,6 +80,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        for observer in wakeObservers {
+            wsCenter.removeObserver(observer)
+        }
+        wakeObservers.removeAll()
+        if let backgroundActivity {
+            ProcessInfo.processInfo.endActivity(backgroundActivity)
+            self.backgroundActivity = nil
+        }
         sidebarController?.stop()
         windowMonitor.stop()
         hotKeyManager?.unregisterAll()

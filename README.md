@@ -5,8 +5,8 @@
 ## Features
 
 - **Non-Activating Full-Height Sidebar (`NSPanel`)**
-  - Docks full-height to the **left** or **right** screen edge at `.statusBar` level across all Spaces and over native full-screen apps (while keeping menus and context menus above the panel).
-  - **Auto-Hide (Default)** retreats off-screen and reveals smoothly from the 6px edge trigger strip or `⌥S`. Closes automatically after 3 seconds off-panel with no interaction (configurable from 0.5s to 10.0s in Settings → Behavior) or immediately when clicking outside, and stays tucked away when switching Spaces.
+  - Docks full-height to the **left** or **right** screen edge above full-screen windows (`.popUpMenu - 1` window level, keeping menus and context menus above the panel) with automatic sleep/wake recovery and App Nap opt-out (without blocking system sleep).
+  - **Auto-Hide (Default)** retreats off-screen and reveals smoothly from the 6px edge trigger strip or `⌥S`. Closes automatically after 2 seconds off-panel with no interaction (configurable from 0.5s to 10.0s in Settings → Behavior) or immediately when clicking outside, and stays tucked away when switching Spaces.
   - **Locked Visible (Pinned)** mode keeps the sidebar open while you work.
   - **Multi-monitor aware**: pin to the primary display or automatically follow your mouse cursor across displays.
   - Minimal top bar without window-count clutter.

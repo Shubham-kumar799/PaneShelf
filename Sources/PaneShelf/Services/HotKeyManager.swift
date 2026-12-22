@@ -51,6 +51,32 @@ final class HotKeyManager {
         }
     }
 
+    func handleSystemWake() {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in
+                self?.handleSystemWake()
+            }
+            return
+        }
+        let trusted = AXIsProcessTrusted()
+        if let tap = eventTap, CFMachPortIsValid(tap) {
+            if !CGEvent.tapIsEnabled(tap: tap) && trusted {
+                CGEvent.tapEnable(tap: tap, enable: true)
+            }
+        }
+        let tapHealthy: Bool
+        if let tap = eventTap, CFMachPortIsValid(tap), CGEvent.tapIsEnabled(tap: tap) {
+            tapHealthy = true
+        } else {
+            tapHealthy = false
+        }
+        if !tapHealthy && trusted {
+            registerAll()
+        } else if hotKeyRefs.isEmpty {
+            register(keyCode: UInt32(kVK_ANSI_S), modifiers: UInt32(optionKey), id: .toggleSidebar)
+        }
+    }
+
     func dispatchAction(_ action: HotKeyAction) {
         guard Thread.isMainThread else {
             DispatchQueue.main.async { [weak self] in
