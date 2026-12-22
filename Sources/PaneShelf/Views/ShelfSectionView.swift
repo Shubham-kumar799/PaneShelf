@@ -145,6 +145,7 @@ struct ShelfSectionView: View {
                 .help("Shelf Options")
                 .opacity(isHeaderHovering ? 1 : 0)
                 .allowsHitTesting(isHeaderHovering)
+                .transaction { $0.animation = nil }
             }
         }
         .padding(.horizontal, 6)

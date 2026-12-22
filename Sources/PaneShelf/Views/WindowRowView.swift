@@ -120,6 +120,7 @@ struct WindowRowView: View {
                 .opacity(isHovering ? 1 : 0)
                 .allowsHitTesting(isHovering)
             }
+            .transaction { $0.animation = nil }
 
             if let thumbnail {
                 Image(nsImage: thumbnail)
@@ -194,17 +195,21 @@ struct WindowRowView: View {
 
     private var rowBackground: some View {
         let fill: Color
+        let border: Color
         if isSelected {
-            fill = accentColor.opacity(0.22)
+            fill = accentColor.opacity(0.24)
+            border = accentColor.opacity(0.60)
         } else if window.isFocused {
-            fill = accentColor.opacity(0.11)
+            fill = isHovering ? accentColor.opacity(0.22) : accentColor.opacity(0.13)
+            border = isHovering ? accentColor.opacity(0.42) : accentColor.opacity(0.22)
         } else if isHovering {
-            fill = Color.primary.opacity(0.065)
+            fill = Color.primary.opacity(0.11)
+            border = Color.primary.opacity(0.14)
         } else {
             fill = Color.clear
+            border = Color.clear
         }
 
-        let border = isSelected ? accentColor.opacity(0.55) : Color.clear
         return RoundedRectangle(cornerRadius: 8, style: .continuous)
             .fill(fill)
             .overlay(

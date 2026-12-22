@@ -88,9 +88,20 @@ final class SidebarHoverContainerView: NSView {
         if let existing = trackingArea {
             removeTrackingArea(existing)
         }
+        var options: NSTrackingArea.Options = [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect]
+        if let window, window.isVisible {
+            let mouseInScreen = NSEvent.mouseLocation
+            if window.frame.contains(mouseInScreen) {
+                let mouseInWindow = window.convertPoint(fromScreen: mouseInScreen)
+                let mouseInView = convert(mouseInWindow, from: nil)
+                if visibleRect.contains(mouseInView) {
+                    options.insert(.assumeInside)
+                }
+            }
+        }
         let area = NSTrackingArea(
             rect: bounds,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            options: options,
             owner: self,
             userInfo: nil
         )
@@ -101,11 +112,18 @@ final class SidebarHoverContainerView: NSView {
     override func mouseEntered(with event: NSEvent) {
         super.mouseEntered(with: event)
         onHoverChanged?(true)
+        HoverCoordinator.shared.update(in: window)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        HoverCoordinator.shared.update(in: window)
     }
 
     override func mouseExited(with event: NSEvent) {
         super.mouseExited(with: event)
         onHoverChanged?(false)
+        HoverCoordinator.shared.clearHover(in: window)
     }
 }
 
@@ -386,6 +404,7 @@ final class SidebarPanelController {
             Task { @MainActor in
                 self?.isMenuTracking = false
                 self?.lastPanelInteractionAt = Date()
+                HoverCoordinator.shared.update(in: self?.sidebarPanel)
             }
         }
         menuObservers = [beginMenuObserver, endMenuObserver]
@@ -422,6 +441,11 @@ final class SidebarPanelController {
                 let isPanelEvent = event.window === panel || event.window?.sheetParent === panel
                 if isPanelEvent || (event.type == .keyDown && (panel.isKeyWindow || panel.attachedSheet?.isKeyWindow == true)) {
                     self.lastPanelInteractionAt = Date()
+                }
+                if event.type == .scrollWheel && event.window === panel {
+                    DispatchQueue.main.async {
+                        HoverCoordinator.shared.update(in: panel)
+                    }
                 }
                 return event
             }
@@ -502,6 +526,7 @@ final class SidebarPanelController {
             panel.setFrame(animated ? startFrame : targetFrame, display: true)
         }
         panel.contentView?.frame = NSRect(origin: .zero, size: targetFrame.size)
+        HoverCoordinator.shared.clearHover(in: panel)
         panel.orderFrontRegardless()
         if !panel.isOnActiveSpace {
             panel.orderOut(nil)
@@ -539,6 +564,7 @@ final class SidebarPanelController {
                     if makeKey {
                         panel.makeKey()
                     }
+                    HoverCoordinator.shared.update(in: panel)
                 }
             })
             if makeKey {
@@ -549,6 +575,7 @@ final class SidebarPanelController {
             if makeKey {
                 panel.makeKey()
             }
+            HoverCoordinator.shared.update(in: panel)
         }
     }
 
@@ -560,6 +587,7 @@ final class SidebarPanelController {
         let targetFrame = panelFrame(on: currentScreen, visible: false)
         isSidebarVisible = false
         isHoveringSidebar = false
+        HoverCoordinator.shared.clearHover(in: panel)
 
         if animated {
             NSAnimationContext.runAnimationGroup({ context in
@@ -823,6 +851,9 @@ final class SidebarPanelController {
                     return
                 }
             }
+            if !panel.frame.contains(mouse) {
+                HoverCoordinator.shared.clearHover(in: panel)
+            }
             let inside = panel.frame.insetBy(dx: -8, dy: -8).contains(mouse)
             isHoveringSidebar = inside
             if inside {
@@ -907,6 +938,7 @@ final class SidebarPanelController {
         isHoveringSidebar = false
         suppressEdgeTriggerUntil = .distantPast
         viewModel.resetTransientInteractionState()
+        HoverCoordinator.shared.clearHover(in: sidebarPanel)
         if settings.presentationMode == .autoHide {
             hideSidebar(animated: false)
         }
@@ -926,6 +958,7 @@ final class SidebarPanelController {
         isMenuTracking = false
         suppressEdgeTriggerUntil = .distantPast
         viewModel.resetTransientInteractionState()
+        HoverCoordinator.shared.clearHover(in: sidebarPanel)
         currentScreen = ScreenGeometryBridge.targetScreen(for: settings.displayTargeting)
 
         if let panel = sidebarPanel {
@@ -960,6 +993,9 @@ final class SidebarPanelController {
     }
 
     private func handleOutsideClick() {
+        if let panel = sidebarPanel, !panel.frame.contains(NSEvent.mouseLocation) {
+            HoverCoordinator.shared.clearHover(in: panel)
+        }
         guard isSidebarVisible,
               settings.presentationMode == .autoHide,
               let panel = sidebarPanel,
