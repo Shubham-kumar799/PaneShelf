@@ -1,28 +1,76 @@
 import AppKit
+import PaneShelfCore
 import SwiftUI
+
+enum HoverCoordinateSpace {
+    static let name = "PaneShelfSidebar"
+}
 
 @MainActor
 final class HoverCoordinator {
     static let shared = HoverCoordinator()
 
-    private struct WeakEntry {
-        weak var view: HoverTrackingNSView?
-    }
-
-    private var entries: [ObjectIdentifier: WeakEntry] = [:]
+    private var frames: [UUID: HoverTargetRect] = [:]
+    private var callbacks: [UUID: (Bool) -> Void] = [:]
+    private var scrollViewport: ScreenRect?
+    private var hoveredID: UUID?
+    private weak var trackedWindow: NSWindow?
     private var watchdogTimer: Timer?
+    private var pendingReevaluation = false
 
-    func register(_ view: HoverTrackingNSView) {
-        entries[ObjectIdentifier(view)] = WeakEntry(view: view)
+    func register(id: UUID, onChange: @escaping (Bool) -> Void) {
+        callbacks[id] = onChange
+        scheduleReevaluation()
     }
 
-    func unregister(_ view: HoverTrackingNSView) {
-        entries.removeValue(forKey: ObjectIdentifier(view))
-        updateWatchdogState(window: view.window)
+    func unregister(id: UUID) {
+        callbacks.removeValue(forKey: id)
+        frames.removeValue(forKey: id)
+        if hoveredID == id {
+            hoveredID = nil
+            stopWatchdog()
+            scheduleReevaluation()
+        }
+    }
+
+    func updateFrame(id: UUID, rect: CGRect, clippedToScrollViewport: Bool) {
+        guard !rect.isNull, !rect.isInfinite else { return }
+        let next = HoverTargetRect(
+            id: id,
+            rect: ScreenRect(
+                x: Double(rect.origin.x),
+                y: Double(rect.origin.y),
+                width: Double(rect.size.width),
+                height: Double(rect.size.height)
+            ),
+            clippedToScrollViewport: clippedToScrollViewport
+        )
+        guard frames[id] != next else { return }
+        frames[id] = next
+        scheduleReevaluation()
+    }
+
+    func setScrollViewport(_ rect: CGRect) {
+        guard !rect.isNull, !rect.isInfinite else { return }
+        let next = ScreenRect(
+            x: Double(rect.origin.x),
+            y: Double(rect.origin.y),
+            width: Double(rect.size.width),
+            height: Double(rect.size.height)
+        )
+        guard scrollViewport != next else { return }
+        scrollViewport = next
+        scheduleReevaluation()
     }
 
     func update(in window: NSWindow?) {
-        guard let window, window.isVisible, window.attachedSheet == nil else {
+        guard let window else {
+            clearHover(in: nil)
+            return
+        }
+        trackedWindow = window
+
+        guard window.isVisible, window.attachedSheet == nil else {
             clearHover(in: window)
             return
         }
@@ -33,81 +81,63 @@ final class HoverCoordinator {
         }
 
         let mouseInWindow = window.convertPoint(fromScreen: mouseInScreen)
-        var exiting: [HoverTrackingNSView] = []
-        var entering: [HoverTrackingNSView] = []
-        var deadKeys: [ObjectIdentifier] = []
-        var anyHoveredInWindow = false
+        let panelHeight = Double(window.contentView?.bounds.height ?? window.frame.height)
+        let pointer = HoverHitTester.topLeftPointer(
+            mouseInWindow: ScreenPoint(x: Double(mouseInWindow.x), y: Double(mouseInWindow.y)),
+            panelHeight: panelHeight
+        )
+        let activeTargets = frames.values.filter { callbacks[$0.id] != nil }
+        let nextID = HoverHitTester.hitTest(
+            pointer: pointer,
+            targets: activeTargets,
+            scrollViewport: scrollViewport
+        )
+        applyHoveredID(nextID, in: window)
+    }
 
-        for (id, entry) in entries {
-            guard let view = entry.view else {
-                deadKeys.append(id)
-                continue
+    func clearHover(in window: NSWindow?) {
+        if let window, let trackedWindow, trackedWindow !== window {
+            return
+        }
+        if let previousID = hoveredID {
+            hoveredID = nil
+            callbacks[previousID]?(false)
+        }
+        frames = frames.filter { callbacks[$0.key] != nil }
+        stopWatchdog()
+    }
+
+    private func applyHoveredID(_ nextID: UUID?, in window: NSWindow) {
+        if nextID != hoveredID {
+            let previousID = hoveredID
+            if let previousID {
+                callbacks[previousID]?(false)
             }
-            guard view.window === window else { continue }
-
-            let visible = view.visibleRect
-            let inside = !visible.isEmpty && visible.contains(view.convert(mouseInWindow, from: nil))
-            if inside {
-                anyHoveredInWindow = true
-                if !view.isCurrentlyHovering {
-                    entering.append(view)
-                }
-            } else if view.isCurrentlyHovering {
-                exiting.append(view)
+            hoveredID = nextID
+            if let nextID {
+                callbacks[nextID]?(true)
             }
         }
-
-        for id in deadKeys {
-            entries.removeValue(forKey: id)
-        }
-
-        for view in exiting {
-            view.applyHoverState(false)
-        }
-        for view in entering {
-            view.applyHoverState(true)
-        }
-
-        if anyHoveredInWindow {
+        if hoveredID != nil {
             startWatchdogIfNeeded(for: window)
         } else {
             stopWatchdog()
         }
     }
 
-    func clearHover(in window: NSWindow?) {
-        var deadKeys: [ObjectIdentifier] = []
-        var anyStillHovered = false
-
-        for (id, entry) in entries {
-            guard let view = entry.view else {
-                deadKeys.append(id)
-                continue
-            }
-            if window == nil || view.window === window || view.window == nil {
-                if view.isCurrentlyHovering {
-                    view.applyHoverState(false)
-                }
-            } else if view.isCurrentlyHovering {
-                anyStillHovered = true
-            }
+    private func scheduleReevaluation() {
+        guard !pendingReevaluation else { return }
+        guard let window = trackedWindow,
+              window.isVisible,
+              window.attachedSheet == nil,
+              window.frame.contains(NSEvent.mouseLocation) else {
+            return
         }
-
-        for id in deadKeys {
-            entries.removeValue(forKey: id)
-        }
-
-        if !anyStillHovered {
-            stopWatchdog()
-        }
-    }
-
-    private func updateWatchdogState(window: NSWindow?) {
-        let anyHovered = entries.values.contains { $0.view?.isCurrentlyHovering == true }
-        if anyHovered, let window {
-            startWatchdogIfNeeded(for: window)
-        } else if !anyHovered {
-            stopWatchdog()
+        pendingReevaluation = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.pendingReevaluation = false
+            self.update(in: self.trackedWindow)
         }
     }
 
@@ -115,14 +145,7 @@ final class HoverCoordinator {
         guard watchdogTimer == nil else { return }
         let timer = Timer(timeInterval: 0.15, repeats: true) { [weak self, weak window] _ in
             Task { @MainActor in
-                guard let self else { return }
-                guard let window, window.isVisible, window.attachedSheet == nil else {
-                    self.clearHover(in: window)
-                    return
-                }
-                if !window.frame.contains(NSEvent.mouseLocation) {
-                    self.clearHover(in: window)
-                }
+                self?.update(in: window)
             }
         }
         timer.tolerance = 0.03
@@ -136,69 +159,90 @@ final class HoverCoordinator {
     }
 }
 
-final class HoverTrackingNSView: NSView {
-    var onHoverChanged: ((Bool) -> Void)?
-    private(set) var isCurrentlyHovering = false
+private struct AlwaysHoverModifier: ViewModifier {
+    let clippedToScrollViewport: Bool
+    let onHoverChanged: (Bool) -> Void
 
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        nil
-    }
+    @State private var hoverID = UUID()
 
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        if window == nil {
-            HoverCoordinator.shared.unregister(self)
-            if isCurrentlyHovering {
-                isCurrentlyHovering = false
-                let callback = onHoverChanged
-                DispatchQueue.main.async {
-                    callback?(false)
-                }
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        let base = content
+            .onAppear {
+                HoverCoordinator.shared.register(id: hoverID, onChange: onHoverChanged)
+            }
+            .onDisappear {
+                HoverCoordinator.shared.unregister(id: hoverID)
+                onHoverChanged(false)
+            }
+
+        if #available(macOS 15.0, *) {
+            base.onGeometryChange(for: CGRect.self) { proxy in
+                proxy.frame(in: CoordinateSpace.named(HoverCoordinateSpace.name))
+            } action: { newRect in
+                HoverCoordinator.shared.updateFrame(
+                    id: hoverID,
+                    rect: newRect,
+                    clippedToScrollViewport: clippedToScrollViewport
+                )
             }
         } else {
-            HoverCoordinator.shared.register(self)
-            DispatchQueue.main.async { [weak self] in
-                guard let self, let window = self.window else { return }
-                HoverCoordinator.shared.update(in: window)
-            }
+            base.background(
+                GeometryReader { proxy in
+                    let frame = proxy.frame(in: CoordinateSpace.named(HoverCoordinateSpace.name))
+                    Color.clear
+                        .onAppear {
+                            HoverCoordinator.shared.updateFrame(
+                                id: hoverID,
+                                rect: frame,
+                                clippedToScrollViewport: clippedToScrollViewport
+                            )
+                        }
+                        .onChange(of: frame) { _, newFrame in
+                            HoverCoordinator.shared.updateFrame(
+                                id: hoverID,
+                                rect: newFrame,
+                                clippedToScrollViewport: clippedToScrollViewport
+                            )
+                        }
+                }
+            )
         }
-    }
-
-    func applyHoverState(_ hovering: Bool) {
-        guard isCurrentlyHovering != hovering else { return }
-        isCurrentlyHovering = hovering
-        onHoverChanged?(hovering)
-    }
-
-    func tearDown() {
-        HoverCoordinator.shared.unregister(self)
-        onHoverChanged = nil
-        isCurrentlyHovering = false
     }
 }
 
-private struct HoverTrackingRepresentable: NSViewRepresentable {
-    let onHoverChanged: (Bool) -> Void
-
-    func makeNSView(context: Context) -> HoverTrackingNSView {
-        let view = HoverTrackingNSView()
-        view.onHoverChanged = onHoverChanged
-        HoverCoordinator.shared.register(view)
-        return view
-    }
-
-    func updateNSView(_ nsView: HoverTrackingNSView, context: Context) {
-        nsView.onHoverChanged = onHoverChanged
-        HoverCoordinator.shared.register(nsView)
-    }
-
-    static func dismantleNSView(_ nsView: HoverTrackingNSView, coordinator: ()) {
-        nsView.tearDown()
+private struct ScrollViewportReporterModifier: ViewModifier {
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(macOS 15.0, *) {
+            content.onGeometryChange(for: CGRect.self) { proxy in
+                proxy.frame(in: CoordinateSpace.named(HoverCoordinateSpace.name))
+            } action: { newRect in
+                HoverCoordinator.shared.setScrollViewport(newRect)
+            }
+        } else {
+            content.background(
+                GeometryReader { proxy in
+                    let frame = proxy.frame(in: CoordinateSpace.named(HoverCoordinateSpace.name))
+                    Color.clear
+                        .onAppear {
+                            HoverCoordinator.shared.setScrollViewport(frame)
+                        }
+                        .onChange(of: frame) { _, newFrame in
+                            HoverCoordinator.shared.setScrollViewport(newFrame)
+                        }
+                }
+            )
+        }
     }
 }
 
 extension View {
-    func onAlwaysHover(_ perform: @escaping (Bool) -> Void) -> some View {
-        background(HoverTrackingRepresentable(onHoverChanged: perform))
+    func onAlwaysHover(clippedToScrollViewport: Bool = true, _ perform: @escaping (Bool) -> Void) -> some View {
+        modifier(AlwaysHoverModifier(clippedToScrollViewport: clippedToScrollViewport, onHoverChanged: perform))
+    }
+
+    func reportHoverScrollViewport() -> some View {
+        modifier(ScrollViewportReporterModifier())
     }
 }

@@ -129,10 +129,11 @@ private struct HeaderIconButton: View {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .fill(isHovering ? Color.primary.opacity(0.10) : Color.clear)
                 )
+                .transaction { $0.animation = nil }
         }
         .buttonStyle(.plain)
         .help(helpText)
-        .onAlwaysHover { hovering in
+        .onAlwaysHover(clippedToScrollViewport: false) { hovering in
             isHovering = hovering
         }
     }

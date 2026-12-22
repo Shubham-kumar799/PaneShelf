@@ -324,6 +324,7 @@ final class SidebarPanelController {
             .receive(on: RunLoop.main)
             .sink { [weak self] mode in
                 if mode != nil {
+                    HoverCoordinator.shared.clearHover(in: self?.sidebarPanel)
                     self?.sidebarPanel?.orderFrontRegardless()
                     self?.sidebarPanel?.makeKey()
                 }
@@ -334,6 +335,7 @@ final class SidebarPanelController {
             .receive(on: RunLoop.main)
             .sink { [weak self] window in
                 if window != nil {
+                    HoverCoordinator.shared.clearHover(in: self?.sidebarPanel)
                     self?.sidebarPanel?.orderFrontRegardless()
                     self?.sidebarPanel?.makeKey()
                 }

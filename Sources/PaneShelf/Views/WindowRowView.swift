@@ -141,6 +141,7 @@ struct WindowRowView: View {
         .padding(.horizontal, 8)
         .padding(.vertical, density.verticalPadding)
         .background(rowBackground)
+        .transaction { $0.animation = nil }
         .contentShape(Rectangle())
         .onAlwaysHover { hovering in
             isHovering = hovering

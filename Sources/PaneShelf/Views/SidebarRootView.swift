@@ -49,6 +49,7 @@ struct SidebarRootView: View {
                     }
                     .padding(.vertical, 10)
                 }
+                .reportHoverScrollViewport()
 
                 Divider()
                     .opacity(0.45)
@@ -57,6 +58,7 @@ struct SidebarRootView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .coordinateSpace(name: HoverCoordinateSpace.name)
         .overlay(alignment: edgeBorderAlignment) {
             Rectangle()
                 .fill(Color.primary.opacity(0.12))

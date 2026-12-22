@@ -152,8 +152,9 @@ struct ShelfSectionView: View {
         .padding(.vertical, 5)
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(isHeaderHovering ? Color.primary.opacity(0.04) : Color.clear)
+                .fill(isHeaderHovering ? Color.primary.opacity(0.06) : Color.clear)
         )
+        .transaction { $0.animation = nil }
     }
 
     @ViewBuilder
