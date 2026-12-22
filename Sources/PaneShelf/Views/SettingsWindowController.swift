@@ -20,16 +20,16 @@ final class SettingsWindowController {
         self.thumbnailService = thumbnailService
 
         settings.$appearanceMode
-            .receive(on: RunLoop.main)
+            .dropFirst()
             .sink { [weak self] mode in
-                self?.window?.appearance = mode.nsAppearance
+                self?.applyAppearance(mode)
             }
             .store(in: &cancellables)
     }
 
     func show() {
         if let window {
-            window.appearance = settings.appearanceMode.nsAppearance
+            applyAppearance(settings.appearanceMode)
             NSApp.activate()
             window.makeKeyAndOrderFront(nil)
             return
@@ -46,10 +46,22 @@ final class SettingsWindowController {
         window.styleMask = [.titled, .closable, .miniaturizable]
         window.isReleasedWhenClosed = false
         window.center()
-        window.appearance = settings.appearanceMode.nsAppearance
         self.window = window
+        applyAppearance(settings.appearanceMode)
 
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
+    }
+
+    private func applyAppearance(_ mode: AppearanceMode) {
+        NSApp.appearance = mode.nsAppearance
+        guard let window else { return }
+        window.appearance = mode.nsAppearance
+        window.contentView?.appearance = nil
+        window.viewsNeedDisplay = true
+        window.contentView?.needsLayout = true
+        window.contentView?.needsDisplay = true
+        window.invalidateShadow()
+        window.displayIfNeeded()
     }
 }

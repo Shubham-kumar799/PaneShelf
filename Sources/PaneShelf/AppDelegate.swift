@@ -18,6 +18,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        NSApp.appearance = settings.appearanceMode.nsAppearance
+        settings.$appearanceMode
+            .dropFirst()
+            .sink { mode in
+                NSApp.appearance = mode.nsAppearance
+            }
+            .store(in: &cancellables)
         setupMainMenu()
 
         viewModel = WorkspaceViewModel(

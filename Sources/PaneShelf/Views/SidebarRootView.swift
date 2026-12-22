@@ -63,7 +63,6 @@ struct SidebarRootView: View {
                 .frame(width: 1)
                 .ignoresSafeArea()
         }
-        .preferredColorScheme(settings.appearanceMode.colorScheme)
         .sheet(item: $viewModel.shelfSheetMode) { mode in
             ShelfEditorSheet(
                 mode: mode,

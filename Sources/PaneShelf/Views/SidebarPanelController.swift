@@ -267,9 +267,15 @@ final class SidebarPanelController {
 
         settings.$appearanceMode
             .dropFirst()
-            .receive(on: RunLoop.main)
             .sink { [weak self] mode in
-                self?.sidebarPanel?.appearance = mode.nsAppearance
+                NSApp.appearance = mode.nsAppearance
+                guard let panel = self?.sidebarPanel else { return }
+                panel.appearance = mode.nsAppearance
+                panel.contentView?.appearance = nil
+                panel.viewsNeedDisplay = true
+                panel.contentView?.needsLayout = true
+                panel.contentView?.needsDisplay = true
+                panel.invalidateShadow()
             }
             .store(in: &cancellables)
 

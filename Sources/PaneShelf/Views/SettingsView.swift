@@ -6,31 +6,44 @@ struct SettingsView: View {
     @ObservedObject var windowMonitor: WindowMonitor
     @ObservedObject var thumbnailService: ThumbnailService
 
+    private enum SettingsTab: Hashable {
+        case general
+        case appearance
+        case behavior
+        case permissions
+    }
+
+    @State private var selectedTab: SettingsTab = .general
+
     var body: some View {
-        TabView {
+        TabView(selection: $selectedTab) {
             generalTab
                 .tabItem {
                     Label("General", systemImage: "sidebar.left")
                 }
+                .tag(SettingsTab.general)
 
             appearanceTab
                 .tabItem {
                     Label("Appearance", systemImage: "paintbrush")
                 }
+                .tag(SettingsTab.appearance)
 
             behaviorTab
                 .tabItem {
                     Label("Behavior", systemImage: "slider.horizontal.3")
                 }
+                .tag(SettingsTab.behavior)
 
             permissionsTab
                 .tabItem {
                     Label("Permissions & About", systemImage: "checkmark.shield")
                 }
+                .tag(SettingsTab.permissions)
         }
+        .id(settings.appearanceMode)
         .padding(16)
         .frame(width: 500, height: 390)
-        .preferredColorScheme(settings.appearanceMode.colorScheme)
     }
 
     private var generalTab: some View {
