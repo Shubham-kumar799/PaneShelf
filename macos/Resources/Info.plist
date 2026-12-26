@@ -38,5 +38,11 @@
     <string>NSApplication</string>
     <key>NSScreenCaptureUsageDescription</key>
     <string>PaneShelf optionally uses Screen Recording permission to display live window preview thumbnails in the sidebar.</string>
+    <key>SUEnableAutomaticChecks</key>
+    <true/>
+    <key>SUFeedURL</key>
+    <string>https://github.com/Shubham-kumar799/PaneShelf/releases/latest/download/appcast.xml</string>
+    <key>SUPublicEDKey</key>
+    <string>oBUzgaK98XwGp9mqboKBzn8Rk4oJBO1ba3RKVHSYBbM=</string>
 </dict>
 </plist>

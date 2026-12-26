@@ -7,6 +7,7 @@ final class SettingsWindowController {
     private let settings: AppSettings
     private let windowMonitor: WindowMonitor
     private let thumbnailService: ThumbnailService
+    private let updateManager: UpdateManager
     private let onShortcutRecordingChanged: ((Bool) -> Void)?
     var onOpened: (() -> Void)?
     private var window: NSWindow?
@@ -20,11 +21,13 @@ final class SettingsWindowController {
         settings: AppSettings,
         windowMonitor: WindowMonitor,
         thumbnailService: ThumbnailService,
+        updateManager: UpdateManager,
         onShortcutRecordingChanged: ((Bool) -> Void)? = nil
     ) {
         self.settings = settings
         self.windowMonitor = windowMonitor
         self.thumbnailService = thumbnailService
+        self.updateManager = updateManager
         self.onShortcutRecordingChanged = onShortcutRecordingChanged
 
         settings.$appearanceMode
@@ -48,6 +51,7 @@ final class SettingsWindowController {
             settings: settings,
             windowMonitor: windowMonitor,
             thumbnailService: thumbnailService,
+            updateManager: updateManager,
             onShortcutRecordingChanged: onShortcutRecordingChanged
         )
         let hostingController = NSHostingController(rootView: view)

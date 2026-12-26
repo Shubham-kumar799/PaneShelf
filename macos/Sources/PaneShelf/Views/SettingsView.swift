@@ -5,6 +5,7 @@ struct SettingsView: View {
     @ObservedObject var settings: AppSettings
     @ObservedObject var windowMonitor: WindowMonitor
     @ObservedObject var thumbnailService: ThumbnailService
+    @ObservedObject var updateManager: UpdateManager
     var onShortcutRecordingChanged: ((Bool) -> Void)? = nil
 
     private enum SettingsTab: Hashable {
@@ -259,8 +260,23 @@ struct SettingsView: View {
             }
 
             Section("About PaneShelf") {
-                LabeledContent("Version", value: "1.0.0")
+                LabeledContent(
+                    "Version",
+                    value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
+                )
                 LabeledContent("Architecture", value: "Native Swift · SwiftUI · AppKit")
+                Toggle(
+                    "Automatically check for updates",
+                    isOn: Binding(
+                        get: { updateManager.automaticallyChecksForUpdates },
+                        set: { updateManager.automaticallyChecksForUpdates = $0 }
+                    )
+                )
+                .disabled(!updateManager.isConfigured)
+                Button("Check for Updates…") {
+                    updateManager.checkForUpdates()
+                }
+                .disabled(!updateManager.canCheckForUpdates)
                 Text("Lightweight menu bar workspace switcher with custom shelves, persistent window names, and instant cross-Space jumping.")
                     .font(.caption)
                     .foregroundStyle(.secondary)

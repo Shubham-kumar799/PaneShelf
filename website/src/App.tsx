@@ -263,6 +263,7 @@ function App() {
                 <li>macOS 14.0 (Sonoma) or newer</li>
                 <li>Universal binary (<code>arm64 + x86_64</code>)</li>
                 <li>Menu bar app with Launch at Login support</li>
+                <li>Automatic in-app updates via Sparkle</li>
                 <li>
                   CI-built DMGs are ad-hoc signed — right-click → Open on first launch, or
                   build locally with Xcode signing

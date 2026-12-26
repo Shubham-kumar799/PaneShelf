@@ -11,6 +11,8 @@ DO_RUN=false
 DO_UNIVERSAL=false
 SIGN_IDENTITY=""
 FORCE_ADHOC=false
+APP_VERSION=""
+APP_BUILD=""
 
 usage() {
     cat <<EOF
@@ -19,6 +21,8 @@ Usage: $(basename "$0") [options]
 Options:
   --debug            Build debug configuration instead of release
   --universal        Build a universal binary (arm64 + x86_64)
+  --version <ver>    Stamp CFBundleShortVersionString (e.g. 1.0.0)
+  --build <num>      Stamp CFBundleVersion (e.g. 42)
   --sign <identity>  Sign with a specific codesigning identity (name or SHA-1)
   --adhoc            Force ad-hoc signing (-)
   --install          Install PaneShelf.app into /Applications
@@ -37,6 +41,22 @@ while [[ $# -gt 0 ]]; do
         --universal)
             DO_UNIVERSAL=true
             shift
+            ;;
+        --version)
+            if [[ $# -lt 2 ]]; then
+                echo "Error: --version requires a version string." >&2
+                exit 1
+            fi
+            APP_VERSION="$2"
+            shift 2
+            ;;
+        --build)
+            if [[ $# -lt 2 ]]; then
+                echo "Error: --build requires a build number." >&2
+                exit 1
+            fi
+            APP_BUILD="$2"
+            shift 2
             ;;
         --sign)
             if [[ $# -lt 2 ]]; then
@@ -110,6 +130,28 @@ cp "${EXECUTABLE}" "${MACOS_DIR}/${APP_NAME}"
 chmod +x "${MACOS_DIR}/${APP_NAME}"
 lipo -info "${MACOS_DIR}/${APP_NAME}" || file "${MACOS_DIR}/${APP_NAME}"
 cp "${PROJECT_ROOT}/Resources/Info.plist" "${CONTENTS_DIR}/Info.plist"
+if [[ -n "${APP_VERSION}" ]]; then
+    /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${APP_VERSION}" "${CONTENTS_DIR}/Info.plist"
+fi
+if [[ -n "${APP_BUILD}" ]]; then
+    /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${APP_BUILD}" "${CONTENTS_DIR}/Info.plist"
+fi
+
+# Bundle Sparkle.framework and add Frameworks rpath
+SPARKLE_SRC=""
+if [[ -d "${BIN_DIR}/Sparkle.framework" ]]; then
+    SPARKLE_SRC="${BIN_DIR}/Sparkle.framework"
+else
+    SPARKLE_SRC="$(find "${PROJECT_ROOT}/.build/artifacts" -type d -path "*macos*/Sparkle.framework" 2>/dev/null | head -n 1 || true)"
+fi
+if [[ -n "${SPARKLE_SRC}" && -d "${SPARKLE_SRC}" ]]; then
+    echo "==> Embedding Sparkle.framework from ${SPARKLE_SRC}..."
+    mkdir -p "${CONTENTS_DIR}/Frameworks"
+    ditto "${SPARKLE_SRC}" "${CONTENTS_DIR}/Frameworks/Sparkle.framework"
+    install_name_tool -add_rpath "@executable_path/../Frameworks" "${MACOS_DIR}/${APP_NAME}" 2>/dev/null || true
+else
+    echo "Warning: Sparkle.framework not found in build outputs; skipping embed." >&2
+fi
 
 echo "==> Generating AppIcon.icns..."
 swift "${SCRIPT_DIR}/generate_icon.swift" "${RESOURCES_DIR}/AppIcon.icns"

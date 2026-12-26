@@ -10,6 +10,9 @@ let package = Package(
         .executable(name: "PaneShelf", targets: ["PaneShelf"]),
         .library(name: "PaneShelfCore", targets: ["PaneShelfCore"])
     ],
+    dependencies: [
+        .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.6.0")
+    ],
     targets: [
         .target(
             name: "PaneShelfCore",
@@ -17,7 +20,10 @@ let package = Package(
         ),
         .executableTarget(
             name: "PaneShelf",
-            dependencies: ["PaneShelfCore"],
+            dependencies: [
+                "PaneShelfCore",
+                .product(name: "Sparkle", package: "Sparkle")
+            ],
             path: "Sources/PaneShelf"
         ),
         .testTarget(

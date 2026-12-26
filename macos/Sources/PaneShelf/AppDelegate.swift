@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let shelfStore = ShelfStore()
     private let windowMonitor = WindowMonitor()
     private let thumbnailService = ThumbnailService()
+    private let updateManager = UpdateManager()
 
     private var viewModel: WorkspaceViewModel!
     private var sidebarController: SidebarPanelController!
@@ -44,6 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             settings: settings,
             windowMonitor: windowMonitor,
             thumbnailService: thumbnailService,
+            updateManager: updateManager,
             onShortcutRecordingChanged: { [weak self] recording in
                 self?.hotKeyManager?.setSuspended(recording)
             }
@@ -133,6 +135,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let settingsItem = NSMenuItem(title: "Settings…", action: #selector(openSettingsAction), keyEquivalent: ",")
         settingsItem.target = self
         appMenu.addItem(settingsItem)
+        let updatesItem = NSMenuItem(title: "Check for Updates…", action: #selector(checkForUpdatesAction), keyEquivalent: "")
+        updatesItem.target = self
+        appMenu.addItem(updatesItem)
         appMenu.addItem(.separator())
         let quitItem = NSMenuItem(title: "Quit PaneShelf", action: #selector(quitAction), keyEquivalent: "q")
         quitItem.target = self
@@ -223,6 +228,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         settingsItem.target = self
         menu.addItem(settingsItem)
 
+        let updatesItem = NSMenuItem(title: "Check for Updates…", action: #selector(checkForUpdatesAction), keyEquivalent: "")
+        updatesItem.isEnabled = updateManager.canCheckForUpdates
+        updatesItem.target = self
+        menu.addItem(updatesItem)
+
         let quitItem = NSMenuItem(title: "Quit PaneShelf", action: #selector(quitAction), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
@@ -292,6 +302,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func openSettingsAction() {
         settingsController.show()
+    }
+
+    @objc private func checkForUpdatesAction() {
+        updateManager.checkForUpdates()
     }
 
     @objc private func quitAction() {
