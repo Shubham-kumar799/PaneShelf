@@ -3,13 +3,22 @@ name: Build macOS App
 on:
   push:
     branches: [ main, master, 'feat/**' ]
+    paths:
+      - 'macos/**'
+      - '.github/workflows/build-macos.yml'
   pull_request:
     branches: [ main, master ]
+    paths:
+      - 'macos/**'
+      - '.github/workflows/build-macos.yml'
   workflow_dispatch:
 
 jobs:
   build-and-test:
     runs-on: macos-15
+    defaults:
+      run:
+        working-directory: macos
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -34,10 +43,10 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: PaneShelf-DMG
-          path: dist/PaneShelf.dmg
+          path: macos/dist/PaneShelf.dmg
 
       - name: Upload PaneShelf.app zip artifact
         uses: actions/upload-artifact@v4
         with:
           name: PaneShelf-App
-          path: dist/PaneShelf-macOS.zip
+          path: macos/dist/PaneShelf-macOS.zip

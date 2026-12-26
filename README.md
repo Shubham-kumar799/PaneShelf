@@ -47,35 +47,37 @@
 
 ```
 PaneShelf/
-├── Package.swift                       # Swift 5.9, macOS 14+
-├── Resources/Info.plist                # Bundle metadata, LSUIElement, permission descriptions
-├── scripts/
-│   ├── build_app.sh                    # Build (native or universal), icon gen, bundle, Xcode/ad-hoc sign, DMG/install
-│   └── generate_icon.swift             # CoreGraphics/AppKit .icns generator
-├── .github/workflows/build-macos.yml   # GitHub Actions CI on macos-15
-├── Sources/
-│   ├── PaneShelfCore/                  # Pure-Foundation core (geometry, shelf store, aliases, filter, keyboard nav)
-│   └── PaneShelf/                      # Native AppKit + SwiftUI menu bar app
-│       ├── main.swift
-│       ├── AppDelegate.swift
-│       ├── Models/
-│       ├── Services/
-│       │   ├── SkyLightBridge.swift    # Dynamic Space discovery & switching bridge
-│       │   ├── HotKeyManager.swift     # Active CGEventTap + Carbon hotkey + global monitor fallback
-│       │   ├── WindowMonitor.swift
-│       │   ├── WindowActions.swift
-│       │   ├── ThumbnailService.swift
-│       │   └── ...
-│       ├── ViewModels/
-│       └── Views/
-│           ├── HoverTrackingView.swift # AppKit .activeAlways hover bridge for non-activating panels
-│           ├── SidebarPanelController.swift
-│           ├── SidebarRootView.swift
-│           ├── SettingsWindowController.swift
-│           ├── SettingsView.swift
-│           └── ...
-└── Tests/
-    └── PaneShelfCoreTests/             # XCTest unit tests for core logic
+├── .github/workflows/build-macos.yml   # GitHub Actions CI on macos-15 (scoped to macos/**)
+├── macos/                              # Native macOS app (Swift Package)
+│   ├── Package.swift                   # Swift 5.9, macOS 14+
+│   ├── Resources/Info.plist            # Bundle metadata, LSUIElement, permission descriptions
+│   ├── scripts/
+│   │   ├── build_app.sh                # Build (native or universal), icon gen, bundle, Xcode/ad-hoc sign, DMG/install
+│   │   └── generate_icon.swift         # CoreGraphics/AppKit .icns generator
+│   ├── Sources/
+│   │   ├── PaneShelfCore/              # Pure-Foundation core (geometry, shelf store, aliases, filter, keyboard nav)
+│   │   └── PaneShelf/                  # Native AppKit + SwiftUI menu bar app
+│   │       ├── main.swift
+│   │       ├── AppDelegate.swift
+│   │       ├── Models/
+│   │       ├── Services/
+│   │       │   ├── SkyLightBridge.swift    # Dynamic Space discovery & switching bridge
+│   │       │   ├── HotKeyManager.swift     # Active CGEventTap + Carbon hotkey + global monitor fallback
+│   │       │   ├── WindowMonitor.swift
+│   │       │   ├── WindowActions.swift
+│   │       │   ├── ThumbnailService.swift
+│   │       │   └── ...
+│   │       ├── ViewModels/
+│   │       └── Views/
+│   │           ├── HoverTrackingView.swift # AppKit .activeAlways hover bridge for non-activating panels
+│   │           ├── SidebarPanelController.swift
+│   │           ├── SidebarRootView.swift
+│   │           ├── SettingsWindowController.swift
+│   │           ├── SettingsView.swift
+│   │           └── ...
+│   └── Tests/
+│       └── PaneShelfCoreTests/         # XCTest unit tests for core logic
+└── website/                            # Vite + React + TypeScript static site (Cloudflare Pages)
 ```
 
 ## Build & Install on macOS
@@ -83,13 +85,15 @@ PaneShelf/
 **Requirements:** macOS 14.0 (Sonoma) or newer and Xcode / Xcode Command Line Tools (`xcode-select --install`).
 
 ```bash
+cd macos
+
 # 1. Run unit tests
 swift test
 
 # 2. Build, bundle, sign, install to /Applications, and launch
 ./scripts/build_app.sh --install --run
 
-# Optional: build a universal binary (arm64 + x86_64) and DMG (dist/PaneShelf.dmg)
+# Optional: build a universal binary (arm64 + x86_64) and DMG (macos/dist/PaneShelf.dmg)
 ./scripts/build_app.sh --universal --dmg
 
 # Optional: debug build
@@ -100,9 +104,25 @@ swift test
 ./scripts/build_app.sh --adhoc
 ```
 
-**Signing behavior:** On local builds (when `CI` is unset), `scripts/build_app.sh` automatically detects your **Developer ID Application** or **Apple Development** certificate from Xcode's keychain so rebuilds preserve Accessibility permissions and avoid Gatekeeper warnings. When no certificate is available (or in CI), it falls back to ad-hoc signing (`-`).
+**Signing behavior:** On local builds (when `CI` is unset), `macos/scripts/build_app.sh` automatically detects your **Developer ID Application** or **Apple Development** certificate from Xcode's keychain so rebuilds preserve Accessibility permissions and avoid Gatekeeper warnings. When no certificate is available (or in CI), it falls back to ad-hoc signing (`-`).
 
-> **Note:** Pushing this repository to GitHub triggers `.github/workflows/build-macos.yml` on `macos-15`, which runs `swift test`, builds the universal app bundle and `PaneShelf.dmg`, and uploads both as workflow artifacts.
+> **Note:** Pushing changes under `macos/` to GitHub triggers `.github/workflows/build-macos.yml` on `macos-15`, which runs `swift test`, builds the universal app bundle and `PaneShelf.dmg`, and uploads both as workflow artifacts.
+
+## Website
+
+The marketing site lives in `website/` and is built with Vite + React + TypeScript for static hosting on Cloudflare Pages.
+
+```bash
+cd website
+npm install
+npm run dev      # Start local dev server
+npm run build    # Build static output into website/dist/
+```
+
+**Cloudflare Pages settings:**
+- **Root directory:** `website`
+- **Build command:** `npm run build`
+- **Build output directory:** `dist`
 
 ## Permissions Setup
 

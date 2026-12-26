@@ -1,6 +1,16 @@
+# Swift / macOS
 .build/
 .swiftpm/
 dist/
-.DS_Store
 *.xcodeproj
 DerivedData/
+
+# Website (Vite / Node)
+node_modules/
+.vite/
+.env
+.env.local
+.env.*.local
+
+# OS
+.DS_Store
